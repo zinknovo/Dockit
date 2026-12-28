@@ -84,8 +84,12 @@ _Avoid_: confirm、确认弹窗（当指该领域机制时）
 Agent 执行完计划后的自我复盘环节，用于修正下一步。
 _Avoid_: review、回顾（当指 Agent 机制时）
 
+**Interrupted Task**:
+执行到一半、执行它的进程已经不在了的 Agent 任务，停在断点，续接后接着跑。
+_Avoid_: failed、失败（还能续接时）
+
 **Async Job**:
-AI 耗时任务（模型调用、文件处理）异步化的作业单元，经 RabbitMQ 驱动。
+AI 耗时任务（模型调用、Agent 执行）异步化的作业单元，经 RabbitMQ 驱动。
 _Avoid_: task（当指异步作业时）
 
 **Fault**:

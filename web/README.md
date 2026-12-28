@@ -1,78 +1,38 @@
-<h1 align="center">CompLog Client</h1>
-<p align="center">Frontend for the CompLog microservice system</p>
+<h1 align="center">Dockit Web</h1>
 <div align="center">English | <a href="./README.zh-CN.md">简体中文</a></div>
 
 ## Overview
 
-This is the frontend for CompLog, adapted to the current backend APIs.
-
-Core features:
-
-- Login (auth-service)
-- User management (base-service)
-- Department management (base-service)
-- Policy management + revisions (policy-service)
-- Dashboard statistics
+The web client for Dockit: sign-in and registration, a workspace for documents, files, text tools and the knowledge base, and an Agent page. Every request goes through the gateway.
 
 ## Tech Stack
 
-Next.js 15 + React 19 + TypeScript + Tailwind CSS + Axios
+Next.js 16 (App Router) + React 19 + TypeScript + Bootstrap 5 + next-intl + axios
 
 ## Local Development
 
-### 1. Install dependencies
+You need Node 26 (see `.nvmrc` in the repository root) and a running backend. The [root README](../README.md) covers the backend.
 
 ```bash
-pnpm install
-# or
 npm install
+npm run dev     # http://localhost:3000
 ```
 
-### 2. Environment variables
+`next.config.mjs` forwards `/api/*` to the gateway at `http://localhost:8080`, so no environment variables are needed locally. To use another backend, copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_API_URL` to its gateway address.
 
-Copy `.env.example` to `.env.local` and configure as needed:
+Run `npm run lint` and `npm run build` before committing. CI runs the same two.
 
-```
-# API base URL; leave empty for same-origin (use next.config rewrites to proxy to backends)
-NEXT_PUBLIC_API_URL=
-# Whether to send cookies with requests
-NEXT_PUBLIC_WITH_CREDENTIALS=false
-```
+There are no preset accounts. Register one, or sign in as `admin` with the backend's `ADMIN_PASSWORD`.
 
-For direct backend access in dev, set `NEXT_PUBLIC_API_URL=http://localhost:8080` (base-service). To route multiple services (auth 8081, policy 8082), configure `rewrites` in `next.config.mjs` for `/api/auth`, `/policies`, etc., and keep `NEXT_PUBLIC_API_URL` empty.
+## Pages
 
-### 3. Start backend services
+| Path | What it does | Backend API |
+|---|---|---|
+| `/auth/login` `/auth/register` | Sign in, register | `/api/users` |
+| `/dashboard` | Documents, file upload and download, summary, keywords, analysis, knowledge base | `/api/documents`, `/api/ai` |
+| `/agent` | Submit an Agent task and see its plan and step results | `/api/ai/agent/execute` |
 
-- `base-service`: http://localhost:8080
-- `auth-service`: http://localhost:8081
-- `policy-service`: http://localhost:8082
-
-### 4. Start frontend
-
-```bash
-pnpm dev
-# or
-npm run dev
-```
-
-Open: http://localhost:3000
-
-## API and requests
-
-- Request layer is in `src/lib/http.ts`, using `NEXT_PUBLIC_API_URL` as baseURL.
-- User/department APIs: `/users`, `/departments` (base-service)
-- Auth APIs: `/api/auth/login`, etc. (auth-service)
-- Policy APIs: `/policies`, etc. (policy-service)
-
-With multiple backends, use a reverse proxy or Next.js `rewrites` to forward these paths to the correct ports.
-
-## Test Accounts
-
-Default accounts (phone / password):
-
-- 13800138000 / 123456
-- 13800138001 / 123456
-- 13800138002 / 123456
+Requests go through `src/lib/http.ts`; sign-in state lives in `src/lib/auth.tsx`.
 
 ## License Notice
 

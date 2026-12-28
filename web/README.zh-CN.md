@@ -1,78 +1,38 @@
-<h1 align="center">CompLog Client</h1>
-<p align="center">CompLog 微服务系统的前端</p>
-<div align="center">简体中文 | <a href="./README.md">English</a></div>
+<h1 align="center">Dockit 前端</h1>
+<div align="center"><a href="./README.md">English</a> | 简体中文</div>
 
-## 项目简介
+## 概述
 
-这是 CompLog 的前端项目，已对接当前后端接口。
-
-主要功能：
-
-- 登录（auth-service）
-- 用户管理（base-service）
-- 部门管理（base-service）
-- 制度管理与修订（policy-service）
-- 仪表盘统计
+Dockit 的网页端：登录注册、工作台（文档、文件、文本处理、知识库）和 Agent 任务。所有请求都经过网关。
 
 ## 技术栈
 
-Next.js 15 + React 19 + TypeScript + Tailwind CSS + Axios
+Next.js 16（App Router）+ React 19 + TypeScript + Bootstrap 5 + next-intl + axios
 
 ## 本地开发
 
-### 1. 安装依赖
+需要 Node 26（版本见仓库根目录的 `.nvmrc`）和已经启动的后端，后端跑法见[根目录 README](../README.md)。
 
 ```bash
-pnpm install
-# 或
 npm install
+npm run dev     # http://localhost:3000
 ```
 
-### 2. 环境变量
+`next.config.mjs` 会把 `/api/*` 转发到 `http://localhost:8080`（网关），本地不用配环境变量。要连别处的后端，把 `.env.example` 复制成 `.env.local`，在 `NEXT_PUBLIC_API_URL` 里填网关地址。
 
-复制 `.env.example` 为 `.env.local`，按需配置：
+提交前跑 `npm run lint` 和 `npm run build`，和 CI 一致。
 
-```
-# API 根地址，留空则同源（需配合 next.config 的 rewrites 代理到各后端）
-NEXT_PUBLIC_API_URL=
-# 是否携带 Cookie
-NEXT_PUBLIC_WITH_CREDENTIALS=false
-```
+没有预置账号：自己注册一个，或者用后端 `ADMIN_PASSWORD` 对应的 `admin` 登录。
 
-开发时若直连后端，可设置 `NEXT_PUBLIC_API_URL=http://localhost:8080`（base-service）；若需多服务分流（auth 8081、policy 8082），建议在 `next.config.mjs` 中配置 `rewrites` 将 `/api/auth`、`/policies` 等代理到对应端口，并保持 `NEXT_PUBLIC_API_URL` 为空。
+## 页面
 
-### 3. 启动后端服务
+| 路径 | 内容 | 后端接口 |
+|---|---|---|
+| `/auth/login` `/auth/register` | 登录、注册 | `/api/users` |
+| `/dashboard` | 工作台：文档、文件上传下载、摘要、关键词、分析、知识库 | `/api/documents`、`/api/ai` |
+| `/agent` | 提交 Agent 任务，查看计划和每步结果 | `/api/ai/agent/execute` |
 
-- `base-service`: http://localhost:8080
-- `auth-service`: http://localhost:8081
-- `policy-service`: http://localhost:8082
-
-### 4. 启动前端
-
-```bash
-pnpm dev
-# 或
-npm run dev
-```
-
-打开：http://localhost:3000
-
-## API 与请求
-
-- 请求封装在 `src/lib/http.ts`，使用 `NEXT_PUBLIC_API_URL` 作为 baseURL。
-- 用户/部门接口：`/users`、`/departments`（base-service）
-- 认证接口：`/api/auth/login` 等（auth-service）
-- 制度接口：`/policies` 等（policy-service）
-
-多服务并存时需通过反向代理或 Next.js `rewrites` 将上述路径转发到对应端口。
-
-## 测试账号
-
-默认账号（手机号 / 密码）：
-
-- 13800138000 / 123456
-- 13800138001 / 123456
-- 13800138002 / 123456
+请求层在 `src/lib/http.ts`，登录状态在 `src/lib/auth.tsx`。
 
 ## 许可证声明
 

@@ -11,7 +11,7 @@
 | **文档版本与协作** | 文档版本历史（MinIO 原始文件 + 版本元数据）、批注/评论、多人实时协作（WebSocket + 操作广播） |
 | **多模型接入** | 统一 OpenAI 兼容协议：DeepSeek / 通义千问 / GLM / Kimi / MiniMax / 火山方舟，模型由配置驱动，切换即改配置 |
 | **AIOps 监控** | 模型调用诊断：FaultDetector（错误率/P95 延迟阈值告警）、告警冷却、Prometheus/Grafana |
-| **异步任务** | RabbitMQ 驱动异步化（文件操作、AI 请求），主链路不被阻塞 |
+| **异步任务** | 耗时的 AI 任务（摘要、关键词、分析、对话、Agent）提交到 RabbitMQ，立即拿到 jobId，结果写回 Redis；网关日志和文件事件也经它分发 |
 
 ## 🏗 架构
 
@@ -51,19 +51,23 @@ cp .env.example .env
 ./start.sh
 ```
 
-脚本完成：Maven 打包 → 构建镜像 → `docker compose up`。
+脚本完成：Maven 打包 → 构建镜像 → `docker compose up`。`target/` 里已有 jar 时会跳过打包，改过代码要先重新编译：`./mvnw clean package -DskipTests`。
 
 也可拆分部署：`docker-compose-infra.yml`（基础设施）/ `docker-compose-services.yml`（服务）/ `docker-compose-gate-user.yml` / `docker-compose-monitoring.yml`。
 
 ### 3. 本地开发（单模块调试）
 
 ```bash
-# 先启动基础设施（Redis/Qdrant/MySQL 至少）
+# 先启动基础设施
 docker compose -f docker-compose-infra.yml up -d
 
-# IDE 直接运行各服务主类（本地 profile 需 MYSQL_HOST=localhost MYSQL_PORT=3307）
-# 或 Maven 启动
-mvn spring-boot:run -pl ai-service
+# 加载 .env。缺 JWT_SECRET 时任何服务都起不来
+set -a; source .env; set +a
+
+# IDE 直接运行各服务主类（同样要带上这些环境变量；本地 profile 需 MYSQL_HOST=localhost MYSQL_PORT=3307）
+# 或 Maven 启动。单独跑一个模块时，common 取的是 ~/.m2 里装好的那份，改过 common 要先重装
+./mvnw install -pl common -am -DskipTests
+./mvnw spring-boot:run -pl ai-service -Dspring-boot.run.profiles=local
 ```
 
 ### 4. 前端开发
@@ -85,6 +89,9 @@ mvn test -Dtest='!*ApplicationTests,!AllModelsTest' -Dsurefire.failIfNoSpecified
 
 # RAG 压测（可选，需 .env 密钥 + 本地 Qdrant）
 mvn -pl ai-service test -Dtest=RagBenchmarkTest -Dbenchmark=true
+
+# 批量 embedding 基准（可选，只需 .env 密钥，约一分钟）
+mvn -pl common,ai-service -am test -Dtest=BatchEmbeddingBenchmarkTest -Dbenchmark=true -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
 > 注意：`*ApplicationTests` / `AllModelsTest` 会启动完整 Spring 上下文，需真实 MySQL/Redis/API Key（加载 `.env` 后运行）。压测报告见 [docs/rag-benchmark.md](docs/rag-benchmark.md)（实测：500/1000 篇规模下检索 P95 ≈ 500ms / 504ms）。
@@ -104,6 +111,7 @@ mvn -pl ai-service test -Dtest=RagBenchmarkTest -Dbenchmark=true
 | [docs/adr/0001-file-lifecycle-ownership.md](docs/adr/0001-file-lifecycle-ownership.md) | 架构决策记录 |
 | [docs/rag-benchmark.md](docs/rag-benchmark.md) | RAG 索引/检索压测报告 |
 | [docs/agents/](docs/agents/) | 面向 AI Agent 的领域/流程文档 |
+| [ai-service](ai-service/README.md) · [file-service](file-service/README.md) · [web](web/README.zh-CN.md) | 模块代码地图、接口和本地跑法 |
 
 ## 🔒 安全说明
 

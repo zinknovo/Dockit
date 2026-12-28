@@ -60,10 +60,8 @@ public class SecurityConfig extends BaseSecurityConfig {
             .authorizeHttpRequests(authorize -> authorize
                 // 确保Swagger相关路径的匹配规则在最前面
                 .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/v3/api-docs").permitAll()
-                // 允许登录和注册接口免认证访问
-                .requestMatchers("/api/users/login", "/api/users/register").permitAll()
-                // 允许获取用户信息接口免认证访问（用于测试）
-                .requestMatchers("/api/users/**").permitAll()
+                // 登录、注册、刷新令牌不用登录，其余用户接口都要
+                .requestMatchers("/api/users/login", "/api/users/register", "/api/users/refresh").permitAll()
                 // 允许静态资源访问
                 .requestMatchers("/static/**", "/public/**").permitAll()
                 // 允许健康检查等端点访问

@@ -18,8 +18,8 @@ import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * JWT鉴权全局过滤器
@@ -38,12 +38,11 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         this.jwtUtils = jwtUtils;
     }
 
-    // 不需要鉴权的路径
-    private static final List<String> WHITE_LIST = List.of(
+    /** 不登录就能访问的接口。逐个列出、完整匹配，不用通配：多放一个路径就等于对外公开它 */
+    private static final Set<String> PUBLIC_PATHS = Set.of(
             "/api/users/login",
             "/api/users/register",
-            "/api/users/refresh",
-            "/api/users/**"
+            "/api/users/refresh"
     );
 
     @Override
@@ -57,8 +56,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         // 发送网关日志消息
         sendGatewayLog(path, method, null);
 
-        // 检查是否在白名单中
-        if (isWhiteList(path)) {
+        if (PUBLIC_PATHS.contains(path)) {
             return chain.filter(exchange);
         }
 
@@ -148,27 +146,6 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     public int getOrder() {
         // 过滤器执行顺序，数字越小优先级越高
         return -100;
-    }
-
-    /**
-     * 检查路径是否在白名单中
-     */
-    private boolean isWhiteList(String path) {
-        for (String whitePath : WHITE_LIST) {
-            if (whitePath.endsWith("**")) {
-                // 支持通配符匹配，如/api/users/**
-                String prefix = whitePath.substring(0, whitePath.length() - 2);
-                if (path.equals(prefix) || path.startsWith(prefix)) {
-                    return true;
-                }
-            } else {
-                // 精确匹配或前缀匹配
-                if (path.equals(whitePath) || path.startsWith(whitePath + "/")) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /**

@@ -13,6 +13,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -64,11 +65,11 @@ public class UserController {
      * @return 用户信息
      */
     @GetMapping("/{id:\\d+}")
-    @Operation(summary = "获取用户信息", description = "根据用户ID获取用户详细信息")
-    public Result<UserVO> getUserById(@Parameter(description = "用户ID") @PathVariable Long id) {
+    @Operation(summary = "获取用户信息", description = "本人和管理员看到完整信息，其他人只看到 id 和用户名")
+    public Result<UserVO> getUserById(@Parameter(description = "用户ID") @PathVariable Long id,
+                                      @Parameter(hidden = true) Authentication viewer) {
         log.info("获取用户信息: {}", id);
-        UserVO userVO = userService.getUserById(id);
-        return Result.success(userVO);
+        return Result.success(visibleTo(viewer, userService.getUserById(id)));
     }
 
     /**
@@ -77,8 +78,9 @@ public class UserController {
      * @return 新的访问令牌
      */
     @GetMapping("/lookup")
-    @Operation(summary = "根据用户名查询用户", description = "用于文档协作授权时查找协作者")
-    public Result<UserVO> getUserByUsername(@Parameter(description = "用户名") @RequestParam String username) {
+    @Operation(summary = "根据用户名查询用户", description = "用于文档协作授权时查找协作者，查别人只返回 id 和用户名")
+    public Result<UserVO> getUserByUsername(@Parameter(description = "用户名") @RequestParam String username,
+                                            @Parameter(hidden = true) Authentication viewer) {
         log.info("根据用户名查询用户: {}", username);
         User user = userService.getUserByUsername(username);
         if (user == null) {
@@ -86,7 +88,22 @@ public class UserController {
         }
         UserVO userVO = new UserVO();
         BeanUtils.copyProperties(user, userVO);
-        return Result.success(userVO);
+        return Result.success(visibleTo(viewer, userVO));
+    }
+
+    /**
+     * 邮箱、手机号这些只给本人和管理员看。注册是开放的，只要求登录挡不住有人注册个号挨个查。
+     */
+    private static UserVO visibleTo(Authentication viewer, UserVO user) {
+        boolean admin = viewer.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_admin".equalsIgnoreCase(authority.getAuthority()));
+        if (admin || user.getId().equals(viewer.getPrincipal())) {
+            return user;
+        }
+        UserVO others = new UserVO();
+        others.setId(user.getId());
+        others.setUsername(user.getUsername());
+        return others;
     }
 
     @PostMapping("/refresh")

@@ -12,6 +12,7 @@ import com.javaee.aiservice.agent.execution.model.AgentStepStatus;
 import com.javaee.aiservice.agent.execution.model.AgentToolResult;
 import com.javaee.aiservice.agent.execution.reflection.AgentReflection;
 import com.javaee.aiservice.agent.execution.reflection.AgentReflectionService;
+import com.javaee.aiservice.agent.execution.task.AgentRunInProgressException;
 import com.javaee.aiservice.agent.execution.task.AgentTaskRegistry;
 import com.javaee.aiservice.agent.execution.tool.AgentTool;
 import com.javaee.aiservice.agent.execution.tool.AgentToolDefinition;
@@ -31,14 +32,12 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.function.Supplier;
 
 /**
  * Product-level Agent chain: plan -> execute tools -> synthesize answer -> persist conversation.
@@ -93,284 +92,373 @@ public class AgentExecutionService {
     @Value("${ai.agent.reflection.enabled:true}")
     private boolean defaultReflectionEnabled;
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> execute(AgentExecutionRequest request) {
+        String continueTraceId = request == null ? null : request.getContinueTraceId();
+        if (!isBlank(continueTraceId)) {
+            return holdingRun(continueTraceId, taskRegistry.acquireRun(continueTraceId),
+                    () -> resume(continueTraceId, request));
+        }
         validateRequest(request);
+        String traceId = UUID.randomUUID().toString();
+        return holdingRun(traceId, taskRegistry.acquireRun(traceId), () -> start(traceId, request));
+    }
 
-        long startedAt = System.currentTimeMillis();
+    /**
+     * 同一个 traceId 只出一次结果，给会重复投递的调用方（消息队列）用：没跑过就从头跑，
+     * 跑到一半断掉的从断点接着跑，已经有结果的直接返回。
+     */
+    public Map<String, Object> executeOnce(String traceId, AgentExecutionRequest request) {
+        validateRequest(request);
+        return holdingRun(traceId, taskRegistry.awaitRun(traceId), () -> {
+            Map<String, Object> snapshot = taskRegistry.get(traceId);
+            if (snapshot.isEmpty()) {
+                return start(traceId, request);
+            }
+            return AgentTaskRegistry.RUNNING.equals(snapshot.get("status"))
+                    ? resume(traceId, new AgentExecutionRequest())
+                    : snapshot;
+        });
+    }
+
+    private Map<String, Object> holdingRun(String traceId, boolean acquired, Supplier<Map<String, Object>> body) {
+        if (!acquired) {
+            throw new AgentRunInProgressException(traceId);
+        }
+        try {
+            return body.get();
+        } finally {
+            taskRegistry.releaseRun(traceId);
+        }
+    }
+
+    private Map<String, Object> start(String traceId, AgentExecutionRequest request) {
         String userId = requestUserContext.getRequiredUserId();
         request.setUserId(userId);
+        String conversationId = ensureConversation(request.getConversationId(), userId);
+        Map<String, Object> context = mergeContext(conversationId, request.getContext());
+        context.put("userId", userId);
+        context.put("role", requestUserContext.getCurrentRole());
+        context.put("traceId", traceId);
+        context.put("knowledgeBaseId", valueOrDefault(request.getKnowledgeBaseId(), "default"));
+        context.putIfAbsent("bucketName", AgentToolSupport.bucketNameForUser(userId));
 
-        String continueTraceId = request.getContinueTraceId();
-        Map<String, Object> existingSnapshot;
-        String traceId;
-        String conversationId;
-        Map<String, Object> context;
-        List<AgentPlanStep> plan;
-        List<AgentToolResult> toolResults;
-        List<AgentReflection> reflections;
-        List<Map<String, Object>> timeline;
-        Set<String> executedSignatures;
-        int startIteration;
-        int toolCallCount;
-        int iterations;
-        boolean requiresAction;
-        String stoppedReason;
+        log.info("开始执行Agent链路: traceId={}, conversationId={}, task={}", traceId, conversationId, request.getTask());
+        publishTaskEvent("task_started", traceId, userId, "running", 0, "Agent 任务开始", Map.of("task", request.getTask()));
 
-        if (continueTraceId != null && !continueTraceId.isBlank()) {
-            existingSnapshot = taskRegistry.get(continueTraceId);
-            if (existingSnapshot == null || existingSnapshot.isEmpty()) {
-                throw new IllegalArgumentException("续接任务不存在: " + continueTraceId);
+        AgentTaskRun run = new AgentTaskRun(traceId, userId, conversationId, context);
+        run.request = request;
+        return runFrom(run, 1);
+    }
+
+    private Map<String, Object> resume(String traceId, AgentExecutionRequest request) {
+        Map<String, Object> snapshot = taskRegistry.get(traceId);
+        if (snapshot.isEmpty()) {
+            throw new IllegalArgumentException("续接任务不存在: " + traceId);
+        }
+        String userId = requestUserContext.getRequiredUserId();
+        assertSnapshotOwner(snapshot, userId, "无权续接该任务");
+        if ("cancelled".equals(snapshot.get("status"))) {
+            return snapshot;
+        }
+        AgentTaskRun run = AgentTaskRun.restore(traceId, userId, snapshot);
+        // 执行权已经在这里，快照却还停在 running：上一次执行没走完，进程就没了
+        return AgentTaskRegistry.RUNNING.equals(snapshot.get("status"))
+                ? resumeInterrupted(run, request)
+                : resumePaused(run, request);
+    }
+
+    /** 任务停下来等用户，用户补充信息或确认后接着跑 */
+    private Map<String, Object> resumePaused(AgentTaskRun run, AgentExecutionRequest request) {
+        validateRequest(request);
+        request.setUserId(run.userId);
+        run.request = request;
+        run.stoppedReason = "continued";
+        Map<String, Object> userSupplement = mergeContext(run.conversationId, request.getContext());
+        userSupplement.put("userSupplement", request.getTask());
+        run.context.putAll(userSupplement);
+        run.context.put("traceId", run.traceId);
+        run.context.put("userId", run.userId);
+        run.context.putIfAbsent("bucketName", AgentToolSupport.bucketNameForUser(run.userId));
+
+        int pendingIteration = firstRunnableIteration(run.plan);
+        int startIteration = pendingIteration > 0 ? pendingIteration : run.iterations + 1;
+        log.info("续接Agent任务: traceId={}, startIteration={}, supplement={}", run.traceId, startIteration, request.getTask());
+        publishTaskEvent("task_continued", run.traceId, run.userId, "running",
+                progressOf(run.toolCallCount, Math.max(1, intValue(request.getMaxToolCalls(), 8))),
+                "Agent 任务续接，用户补充: " + request.getTask(), Map.of("supplement", request.getTask()));
+        return runFrom(run, startIteration);
+    }
+
+    /**
+     * 上一次执行中途进程没了：按当时的请求参数，从断点所在的那一轮接着跑。跑完的步骤不重复；
+     * 断在半截的那一步，只读的直接重跑，会改动文件的先让用户确认。
+     */
+    private Map<String, Object> resumeInterrupted(AgentTaskRun run, AgentExecutionRequest supplement) {
+        run.rememberFinishedSteps();
+        for (AgentPlanStep step : run.plan) {
+            if (AgentStepStatus.RUNNING.value().equals(step.getStatus())) {
+                step.setStatus(AgentStepStatus.PENDING.value());
+                step.setInterrupted(!isReplayable(step));
             }
-            traceId = continueTraceId;
-            conversationId = asString(existingSnapshot.get("conversationId"));
-            context = existingSnapshot.get("context") instanceof Map<?, ?> raw
-                    ? new HashMap<>((Map<String, Object>) raw)
-                    : new HashMap<>();
-            plan = existingSnapshot.get("plan") instanceof List<?> rawPlan
-                    ? rawPlan.stream().map(this::toPlanStep).filter(Objects::nonNull)
-                    .collect(Collectors.toCollection(ArrayList::new))
-                    : new ArrayList<>();
-            toolResults = convertToolResults(existingSnapshot.get("toolResults"));
-            reflections = existingSnapshot.get("reflections") instanceof List<?> rawRefl
-                    ? rawRefl.stream().filter(AgentReflection.class::isInstance).map(AgentReflection.class::cast)
-                    .collect(Collectors.toCollection(ArrayList::new))
-                    : new ArrayList<>();
-            timeline = existingSnapshot.get("timeline") instanceof List<?> rawTimeline
-                    ? new ArrayList<>((List<Map<String, Object>>) rawTimeline)
-                    : new ArrayList<>();
-            executedSignatures = new LinkedHashSet<>();
-            for (AgentToolResult tr : toolResults) {
-                executedSignatures.add(tr.getToolName() + ":" + safeJson(tr.getData()));
-            }
-            iterations = intValue(existingSnapshot.get("iterations"), 0);
-            int pendingIteration = firstRunnableIteration(plan);
-            startIteration = pendingIteration > 0 ? pendingIteration : iterations + 1;
-            toolCallCount = intValue(existingSnapshot.get("toolCallCount"), 0);
-            requiresAction = false;
-            stoppedReason = "continued";
-
-            Map<String, Object> userSupplement = mergeContext(conversationId, request.getContext());
-            userSupplement.put("userSupplement", request.getTask());
-            context.putAll(userSupplement);
-            context.put("traceId", traceId);
-            context.put("userId", userId);
-            context.putIfAbsent("bucketName", AgentToolSupport.bucketNameForUser(userId));
-
-            log.info("续接Agent任务: traceId={}, startIteration={}, supplement={}", traceId, startIteration, request.getTask());
-            publishTaskEvent("task_continued", traceId, userId, "running", progressOf(toolCallCount, Math.max(1, intValue(request.getMaxToolCalls(), 8))),
-                    "Agent 任务续接，用户补充: " + request.getTask(), Map.of("supplement", request.getTask()));
-        } else {
-            traceId = UUID.randomUUID().toString();
-            conversationId = ensureConversation(request.getConversationId(), userId);
-            context = mergeContext(conversationId, request.getContext());
-            context.put("userId", userId);
-            context.put("role", requestUserContext.getCurrentRole());
-            context.put("traceId", traceId);
-            context.put("knowledgeBaseId", valueOrDefault(request.getKnowledgeBaseId(), "default"));
-            context.putIfAbsent("bucketName", AgentToolSupport.bucketNameForUser(userId));
-
-            log.info("开始执行Agent链路: traceId={}, conversationId={}, task={}", traceId, conversationId, request.getTask());
-            publishTaskEvent("task_started", traceId, userId, "running", 0, "Agent 任务开始", Map.of("task", request.getTask()));
-
-            plan = new ArrayList<>();
-            toolResults = new ArrayList<>();
-            reflections = new ArrayList<>();
-            timeline = new ArrayList<>();
-            executedSignatures = new LinkedHashSet<>();
-            startIteration = 1;
-            toolCallCount = 0;
-            iterations = 0;
-            requiresAction = false;
-            stoppedReason = "completed";
+        }
+        if (supplement.getContext() != null) {
+            run.context.putAll(supplement.getContext());
+        }
+        if (!isBlank(supplement.getTask()) && !supplement.getTask().equals(run.request.getTask())) {
+            run.context.put("userSupplement", supplement.getTask());
         }
 
+        int startIteration = Math.max(1, run.iterations);
+        log.info("恢复中断的Agent任务: traceId={}, startIteration={}, 已完成工具调用={}",
+                run.traceId, startIteration, run.toolCallCount);
+        publishTaskEvent("task_continued", run.traceId, run.userId, "running",
+                progressOf(run.toolCallCount, Math.max(1, intValue(run.request.getMaxToolCalls(), 8))),
+                "Agent 任务从中断处恢复", Map.of("task", run.request.getTask()));
+        return runFrom(run, startIteration);
+    }
+
+    private Map<String, Object> runFrom(AgentTaskRun run, int startIteration) {
+        long startedAt = System.currentTimeMillis();
+        AgentExecutionRequest request = run.request;
+        List<AgentPlanStep> plan = run.plan;
         int maxIterations = Math.clamp(intValue(request.getMaxIterations(), 3), 1, 5);
         int maxToolCalls = Math.clamp(intValue(request.getMaxToolCalls(), 8), 1, 20);
+        boolean dryRun = Boolean.TRUE.equals(request.getDryRun());
         boolean simpleTask = false;
         List<AgentPlanStep> reflectionPlan = List.of();
+        if (!dryRun) {
+            saveProgress(run);
+        }
 
         for (int iteration = startIteration; iteration <= maxIterations; iteration++) {
-            iterations = iteration;
-            if (taskRegistry.isCancelled(traceId)) {
-                stoppedReason = "cancelled";
-                publishTaskEvent("task_cancelled", traceId, userId, "cancelled", 100, "Agent 任务已取消", Map.of());
+            run.iterations = iteration;
+            if (taskRegistry.isCancelled(run.traceId)) {
+                run.stoppedReason = "cancelled";
                 break;
             }
-            List<AgentPlanStep> iterationPlan = runnablePlanForIteration(plan, iteration);
-            if (iterationPlan.isEmpty()) {
-                iterationPlan = buildIterationPlan(request, context, plan, toolResults, iteration, reflectionPlan);
-                iterationPlan = registerIterationPlan(plan, iterationPlan, iteration);
-                reflectionPlan = List.of();
-            }
-            if (iterationPlan.isEmpty()) {
-                stoppedReason = "no_plan";
-                break;
-            }
-
-            for (AgentPlanStep step : iterationPlan) {
-                if (AgentStepStatus.isTerminal(step.getStatus())) {
-                    continue;
+            if (!run.stepsDone) {
+                List<AgentPlanStep> iterationPlan = runnablePlanForIteration(plan, iteration);
+                if (iterationPlan.isEmpty()) {
+                    iterationPlan = buildIterationPlan(request, run.context, plan, run.toolResults, iteration, reflectionPlan);
+                    iterationPlan = registerIterationPlan(plan, iterationPlan, iteration);
+                    reflectionPlan = List.of();
                 }
-                refreshStepParamsFromContext(step, context);
-                String approvalToken = approvalTokenFrom(request);
-                if (!isBlank(approvalToken)) {
-                    step.getParams().put("agentApprovalToken", approvalToken);
-                }
-
-                if (Boolean.TRUE.equals(request.getDryRun())) {
-                    step.setStatus(AgentStepStatus.PLANNED.value());
-                    publishTaskEvent("step_planned", traceId, userId, step.getStatus(), progressOf(plan.size(), maxToolCalls),
-                            "步骤已规划: " + step.getToolName(), timelineEvent(iteration, step, null));
-                    continue;
-                }
-
-                if (toolCallCount >= maxToolCalls) {
-                    AgentToolResult result = AgentToolResult.error(step.getToolName(), "已达到工具调用上限: " + maxToolCalls);
-                    decorateResult(result, step, System.currentTimeMillis());
-                    step.setStatus(result.getStatus());
-                    step.setObservation(result.getMessage());
-                    toolResults.add(result);
-                    stoppedReason = "tool_call_limit";
+                if (iterationPlan.isEmpty()) {
+                    run.stoppedReason = "no_plan";
                     break;
                 }
 
-                if (!areDependenciesSatisfied(step, plan)) {
-                    AgentToolResult result = AgentToolResult.error(step.getToolName(),
-                            "依赖步骤未成功完成: " + step.getDependsOn());
-                    decorateResult(result, step, System.currentTimeMillis());
-                    step.setStatus(AgentStepStatus.BLOCKED.value());
-                    step.setObservation(result.getMessage());
-                    toolResults.add(result);
-                    timeline.add(timelineEvent(iteration, step, result));
-                    stoppedReason = "dependency_failed";
+                runSteps(run, iterationPlan, maxToolCalls);
+
+                if (dryRun) {
+                    run.stoppedReason = "dry_run";
                     break;
                 }
-
-                String signature = step.getToolName() + ":" + safeJson(step.getParams());
-                if (executedSignatures.contains(signature) && !"direct-answer".equals(step.getToolName())) {
-                    step.setStatus(AgentStepStatus.SKIPPED.value());
-                    step.setObservation("跳过重复工具调用");
-                    timeline.add(timelineEvent(iteration, step, null));
-                    continue;
-                }
-                executedSignatures.add(signature);
-
-                removePreviousActionRequiredResult(toolResults, step);
-                AgentToolResult result = runStepWithRetry(step, request, context, iteration, timeline);
-                publishTaskEvent("step_finished", traceId, userId, step.getStatus(), progressOf(toolCallCount + 1, maxToolCalls),
-                        result.getMessage(), timelineEvent(iteration, step, result));
-                toolResults.add(result);
-                toolCallCount++;
-                mergeToolResultIntoContext(context, result, step);
-                internalService.logAudit(step.getToolName(), step.getParams(), objectMapper.convertValue(result, new TypeReference<>() {}));
-
-                if ("error".equals(result.getStatus()) || result.isRequiresAction()) {
-                    requiresAction = result.isRequiresAction();
-                    stoppedReason = result.isRequiresAction() ? "action_required" : "tool_error";
+                if (run.requiresAction || "tool_call_limit".equals(run.stoppedReason)
+                        || "cancelled".equals(run.stoppedReason)) {
                     break;
                 }
             }
-
-            if (Boolean.TRUE.equals(request.getDryRun())) {
-                stoppedReason = "dry_run";
-                break;
-            }
-
-            if (requiresAction || "tool_call_limit".equals(stoppedReason)) {
-                break;
-            }
+            run.stepsDone = false;
 
             simpleTask = isSimpleTask(plan, request);
-            AgentReflection reflection = simpleTask ? null : reflectAfterIteration(request, plan, toolResults, context,
-                    iteration, maxIterations, traceId, userId);
+            AgentReflection reflection = simpleTask ? null : reflectAfterIteration(request, plan, run.toolResults, run.context,
+                    iteration, maxIterations, run.traceId, run.userId);
             if (reflection != null) {
-                reflections.add(reflection);
-                context.put("lastReflection", reflection);
-                timeline.add(reflectionTimelineEvent(iteration, reflection));
+                run.reflections.add(reflection);
+                run.context.put("lastReflection", reflection);
+                run.timeline.add(reflectionTimelineEvent(iteration, reflection));
             }
 
             if (iteration >= maxIterations) {
                 if (reflection != null && !reflection.isComplete()) {
-                    stoppedReason = "max_iterations";
-                } else if (!"tool_error".equals(stoppedReason)
-                        && !"dependency_failed".equals(stoppedReason)) {
-                    stoppedReason = "completed";
+                    run.stoppedReason = "max_iterations";
+                } else if (!"tool_error".equals(run.stoppedReason)
+                        && !"dependency_failed".equals(run.stoppedReason)) {
+                    run.stoppedReason = "completed";
                 }
                 break;
             }
             if (!Boolean.TRUE.equals(request.getAutoReplan())) {
-                if (!"tool_error".equals(stoppedReason) && !"dependency_failed".equals(stoppedReason)) {
-                    stoppedReason = "completed";
+                if (!"tool_error".equals(run.stoppedReason) && !"dependency_failed".equals(run.stoppedReason)) {
+                    run.stoppedReason = "completed";
                 }
                 break;
             }
 
             if (isReflectionEnabled(request)) {
                 if (reflection == null || reflection.isComplete() || !reflection.isContinueExecution()) {
-                    if (!"tool_error".equals(stoppedReason) && !"dependency_failed".equals(stoppedReason)) {
-                        stoppedReason = "completed";
+                    if (!"tool_error".equals(run.stoppedReason) && !"dependency_failed".equals(run.stoppedReason)) {
+                        run.stoppedReason = "completed";
                     }
                     break;
                 }
-                reflectionPlan = toolRegistry.normalizePlan(reflection.getRevisedPlan(), request, context);
+                reflectionPlan = toolRegistry.normalizePlan(reflection.getRevisedPlan(), request, run.context);
                 if (reflectionPlan.isEmpty()) {
-                    stoppedReason = "follow_up_replan";
+                    run.stoppedReason = "follow_up_replan";
                     continue;
                 }
-                stoppedReason = "reflection_replan";
+                run.stoppedReason = "reflection_replan";
                 continue;
             }
 
-            if ("tool_error".equals(stoppedReason) || "dependency_failed".equals(stoppedReason)) {
+            if ("tool_error".equals(run.stoppedReason) || "dependency_failed".equals(run.stoppedReason)) {
                 break;
             }
-            if (!shouldContinue(request, plan, toolResults, context, iteration, maxIterations)) {
-                stoppedReason = "completed";
+            if (!shouldContinue(request, plan, run.toolResults, run.context, iteration, maxIterations)) {
+                run.stoppedReason = "completed";
                 break;
             }
         }
+        return finish(run, simpleTask, startedAt);
+    }
 
-        String finalAnswer = synthesizeAnswer(request, plan, toolResults, context, requiresAction, simpleTask);
-        conversationManager.addMessageForUser(conversationId, userId, request.getTask(), finalAnswer);
-        context.put("lastAnswer", finalAnswer);
-        context.put("lastToolResults", toolResults);
-        context.put("lastReflections", reflections);
-        contextManager.updateContext(conversationId, context);
+    /** 依次执行本轮步骤。每个真正执行的步骤前后各存一次快照，中断后就知道断在哪一步 */
+    private void runSteps(AgentTaskRun run, List<AgentPlanStep> iterationPlan, int maxToolCalls) {
+        AgentExecutionRequest request = run.request;
+        int iteration = run.iterations;
+        for (AgentPlanStep step : iterationPlan) {
+            if (AgentStepStatus.isTerminal(step.getStatus())) {
+                continue;
+            }
+            if (taskRegistry.isCancelled(run.traceId)) {
+                run.stoppedReason = "cancelled";
+                return;
+            }
+            refreshStepParamsFromContext(step, run.context);
+            String approvalToken = approvalTokenFrom(request);
+            if (!isBlank(approvalToken)) {
+                step.getParams().put("agentApprovalToken", approvalToken);
+            }
 
-        Map<String, Object> pendingApproval = requiresAction ? pendingApprovalFrom(plan, toolResults) : Map.of();
-        Map<String, Object> pendingUserInput = requiresAction ? pendingUserInputFrom(plan, toolResults, traceId) : Map.of();
+            if (Boolean.TRUE.equals(request.getDryRun())) {
+                step.setStatus(AgentStepStatus.PLANNED.value());
+                publishTaskEvent("step_planned", run.traceId, run.userId, step.getStatus(), progressOf(run.plan.size(), maxToolCalls),
+                        "步骤已规划: " + step.getToolName(), timelineEvent(iteration, step, null));
+                continue;
+            }
+
+            if (run.toolCallCount >= maxToolCalls) {
+                AgentToolResult result = AgentToolResult.error(step.getToolName(), "已达到工具调用上限: " + maxToolCalls);
+                decorateResult(result, step, System.currentTimeMillis());
+                step.setStatus(result.getStatus());
+                step.setObservation(result.getMessage());
+                run.toolResults.add(result);
+                run.stoppedReason = "tool_call_limit";
+                return;
+            }
+
+            if (!areDependenciesSatisfied(step, run.plan)) {
+                AgentToolResult result = AgentToolResult.error(step.getToolName(),
+                        "依赖步骤未成功完成: " + step.getDependsOn());
+                decorateResult(result, step, System.currentTimeMillis());
+                step.setStatus(AgentStepStatus.BLOCKED.value());
+                step.setObservation(result.getMessage());
+                run.toolResults.add(result);
+                run.timeline.add(timelineEvent(iteration, step, result));
+                run.stoppedReason = "dependency_failed";
+                return;
+            }
+
+            String signature = AgentTaskRun.signatureOf(step);
+            if (run.executedSignatures.contains(signature) && !"direct-answer".equals(step.getToolName())) {
+                step.setStatus(AgentStepStatus.SKIPPED.value());
+                step.setObservation("跳过重复工具调用");
+                run.timeline.add(timelineEvent(iteration, step, null));
+                continue;
+            }
+            run.executedSignatures.add(signature);
+
+            removePreviousActionRequiredResult(run.toolResults, step);
+            step.setStatus(AgentStepStatus.RUNNING.value());
+            if (!saveProgress(run) && !isReplayable(step)) {
+                throw new IllegalStateException("执行进度没有存下来，为避免中断后重复改动文件，未执行: " + step.getToolName());
+            }
+            AgentToolResult result = runStepWithRetry(step, request, run.context, iteration, run.timeline);
+
+            boolean failed = "error".equals(result.getStatus());
+            run.toolResults.add(result);
+            run.toolCallCount++;
+            mergeToolResultIntoContext(run.context, result, step);
+            if (failed || result.isRequiresAction()) {
+                run.requiresAction = result.isRequiresAction();
+                run.stoppedReason = result.isRequiresAction() ? "action_required" : "tool_error";
+            }
+            run.stepsDone = !result.isRequiresAction() && (failed || step == iterationPlan.getLast());
+            saveProgress(run);
+
+            publishTaskEvent("step_finished", run.traceId, run.userId, step.getStatus(), progressOf(run.toolCallCount, maxToolCalls),
+                    result.getMessage(), timelineEvent(iteration, step, result));
+            internalService.logAudit(step.getToolName(), step.getParams(), objectMapper.convertValue(result, new TypeReference<>() {}));
+            if (failed || result.isRequiresAction()) {
+                return;
+            }
+        }
+    }
+
+    private Map<String, Object> finish(AgentTaskRun run, boolean simpleTask, long startedAt) {
+        AgentExecutionRequest request = run.request;
+        boolean cancelled = "cancelled".equals(run.stoppedReason);
+        String finalAnswer = cancelled
+                ? "任务已取消。"
+                : synthesizeAnswer(request, run.plan, run.toolResults, run.context, run.requiresAction, simpleTask);
+        conversationManager.addMessageForUser(run.conversationId, run.userId, request.getTask(), finalAnswer);
+        run.context.put("lastAnswer", finalAnswer);
+        run.context.put("lastToolResults", run.toolResults);
+        run.context.put("lastReflections", run.reflections);
+        contextManager.updateContext(run.conversationId, run.context);
+
+        Map<String, Object> pendingApproval = run.requiresAction ? pendingApprovalFrom(run.plan, run.toolResults) : Map.of();
+        Map<String, Object> pendingUserInput = run.requiresAction ? pendingUserInputFrom(run.plan, run.toolResults, run.traceId) : Map.of();
         Map<String, Object> response = new LinkedHashMap<>();
-        response.put("status", requiresAction ? "action_required" : resolveStatus(toolResults));
-        response.put("traceId", traceId);
-        response.put("conversationId", conversationId);
+        response.put("status", cancelled ? "cancelled" : run.requiresAction ? "action_required" : resolveStatus(run.toolResults));
+        response.put("traceId", run.traceId);
+        response.put("conversationId", run.conversationId);
         response.put("task", request.getTask());
-        response.put("plan", plan);
-        response.put("toolResults", toolResults);
-        response.put("reflections", Boolean.FALSE.equals(request.getReturnIntermediateSteps()) ? List.of() : reflections);
-        response.put("timeline", Boolean.FALSE.equals(request.getReturnIntermediateSteps()) ? List.of() : timeline);
+        response.put("plan", run.plan);
+        response.put("toolResults", run.toolResults);
+        response.put("reflections", Boolean.FALSE.equals(request.getReturnIntermediateSteps()) ? List.of() : run.reflections);
+        response.put("timeline", Boolean.FALSE.equals(request.getReturnIntermediateSteps()) ? List.of() : run.timeline);
         response.put("answer", finalAnswer);
-        response.put("context", contextManager.getContext(conversationId));
+        response.put("context", contextManager.getContext(run.conversationId));
         response.put("availableTools", toolRegistry.list());
-        response.put("iterations", iterations);
-        response.put("toolCallCount", toolCallCount);
-        response.put("stoppedReason", stoppedReason);
+        response.put("iterations", run.iterations);
+        response.put("toolCallCount", run.toolCallCount);
+        response.put("stoppedReason", run.stoppedReason);
         response.put("durationMs", System.currentTimeMillis() - startedAt);
-        response.put("userId", userId);
+        response.put("userId", run.userId);
         if (!pendingApproval.isEmpty()) {
             response.put("pendingApproval", pendingApproval);
         } else if (!pendingUserInput.isEmpty()) {
             response.put("pendingUserInput", pendingUserInput);
         }
-        taskRegistry.save(traceId, response);
-        if (requiresAction) {
-            publishTaskEvent("task_waiting_user", traceId, userId, String.valueOf(response.get("status")), 95,
+        taskRegistry.save(run.traceId, response);
+        if (run.requiresAction) {
+            publishTaskEvent("task_waiting_user", run.traceId, run.userId, String.valueOf(response.get("status")), 95,
                     "Agent 任务等待用户确认或补充信息", response);
+        } else if (cancelled) {
+            publishTaskEvent("task_cancelled", run.traceId, run.userId, "cancelled", 100, "Agent 任务已取消", response);
         } else {
-            publishTaskEvent("task_finished", traceId, userId, String.valueOf(response.get("status")), 100,
-                    "Agent 任务结束: " + stoppedReason, response);
+            publishTaskEvent("task_finished", run.traceId, run.userId, String.valueOf(response.get("status")), 100,
+                    "Agent 任务结束: " + run.stoppedReason, response);
         }
         return response;
+    }
+
+    /** 存一次执行进度。失败只告警：少一次快照，最多让恢复时多重跑一步 */
+    private boolean saveProgress(AgentTaskRun run) {
+        try {
+            taskRegistry.save(run.traceId, run.progressSnapshot());
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("任务进度保存失败: traceId={}", run.traceId, e);
+            return false;
+        }
+    }
+
+    private boolean isReplayable(AgentPlanStep step) {
+        AgentTool tool = toolRegistry.get(step.getToolName());
+        return tool != null && tool.replayable();
     }
 
     public List<AgentToolDefinition> listTools() {
@@ -538,40 +626,13 @@ public class AgentExecutionService {
         }
     }
 
-    private AgentPlanStep findStep(Object planObj, String stepId) {
-        if (planObj instanceof List<?> list) {
-            for (Object item : list) {
-                AgentPlanStep step = toPlanStep(item);
-                if (step != null && (stepId == null || stepId.equals(step.getId()))) {
-                    return step;
-                }
+    private AgentPlanStep findStep(List<AgentPlanStep> plan, String stepId) {
+        for (AgentPlanStep step : plan) {
+            if (stepId == null || stepId.equals(step.getId())) {
+                return step;
             }
         }
         return null;
-    }
-
-    private AgentPlanStep toPlanStep(Object item) {
-        if (item instanceof AgentPlanStep step) {
-            return step;
-        }
-        if (item instanceof Map<?, ?> map) {
-            return objectMapper.convertValue(map, AgentPlanStep.class);
-        }
-        return null;
-    }
-
-    private List<AgentToolResult> convertToolResults(Object toolResultsObj) {
-        List<AgentToolResult> results = new ArrayList<>();
-        if (toolResultsObj instanceof List<?> list) {
-            for (Object item : list) {
-                if (item instanceof AgentToolResult result) {
-                    results.add(result);
-                } else if (item instanceof Map<?, ?> map) {
-                    results.add(objectMapper.convertValue(map, AgentToolResult.class));
-                }
-            }
-        }
-        return results;
     }
 
     private int progressOf(int current, int total) {
@@ -610,23 +671,20 @@ public class AgentExecutionService {
      * 仅用于已结束（success/error/cancelled）任务的针对性补救：不会触发整轮 replan，
      * 也不会修改原始 timeline，结果通过 `singleStepRetry` 字段附加到 snapshot。
      */
-    @SuppressWarnings("unchecked")
     public Map<String, Object> retryStep(String traceId, String stepId, Map<String, Object> overrideParams) {
+        return holdingRun(traceId, taskRegistry.acquireRun(traceId), () -> retryStepOf(traceId, stepId, overrideParams));
+    }
+
+    private Map<String, Object> retryStepOf(String traceId, String stepId, Map<String, Object> overrideParams) {
         Map<String, Object> snapshot = taskRegistry.get(traceId);
-        if (snapshot == null || snapshot.isEmpty()) {
+        if (snapshot.isEmpty()) {
             return Map.of("status", "not_found", "traceId", traceId);
         }
-        Object planObj = snapshot.get("plan");
-        if (!(planObj instanceof List<?> planList)) {
+        if (!(snapshot.get("plan") instanceof List<?>)) {
             return Map.of("status", "no_plan", "traceId", traceId);
         }
-        AgentPlanStep target = null;
-        for (Object item : planList) {
-            if (item instanceof AgentPlanStep s && stepId.equals(s.getId())) {
-                target = s;
-                break;
-            }
-        }
+        AgentTaskRun run = AgentTaskRun.restore(traceId, asString(snapshot.get("userId")), snapshot);
+        AgentPlanStep target = findStep(run.plan, stepId);
         if (target == null) {
             return Map.of("status", "step_not_found", "traceId", traceId, "stepId", stepId);
         }
@@ -635,12 +693,9 @@ public class AgentExecutionService {
         }
         AgentExecutionRequest request = new AgentExecutionRequest();
         request.setTask(asString(snapshot.get("task")));
-        request.setUserId(asString(snapshot.get("userId")));
-        request.setConversationId(asString(snapshot.get("conversationId")));
-        Map<String, Object> ctx = snapshot.get("context") instanceof Map<?, ?> raw
-                ? new HashMap<>((Map<String, Object>) raw)
-                : new HashMap<>();
-        AgentToolResult result = runStepOnce(target, request, ctx);
+        request.setUserId(run.userId);
+        request.setConversationId(run.conversationId);
+        AgentToolResult result = runStepOnce(target, request, run.context);
         target.setAttempts(target.getAttempts() + 1);
 
         Map<String, Object> retryInfo = new LinkedHashMap<>();
@@ -650,6 +705,7 @@ public class AgentExecutionService {
         retryInfo.put("data", result.getData());
         retryInfo.put("attempts", target.getAttempts());
         retryInfo.put("retriedAt", System.currentTimeMillis());
+        snapshot.put("plan", run.plan);
         snapshot.put("singleStepRetry", retryInfo);
         taskRegistry.save(traceId, snapshot);
 
@@ -1240,7 +1296,7 @@ public class AgentExecutionService {
             if (validationResult != null) {
                 return validationResult;
             }
-            AgentToolResult approvalResult = enforceDestructiveApproval(step, context);
+            AgentToolResult approvalResult = enforceApproval(step, context);
             if (approvalResult != null) {
                 return approvalResult;
             }
@@ -1365,9 +1421,10 @@ public class AgentExecutionService {
         return value == null || value.toString().trim().isEmpty() || "null".equalsIgnoreCase(value.toString().trim());
     }
 
-    private AgentToolResult enforceDestructiveApproval(AgentPlanStep step, Map<String, Object> context) {
+    /** 危险操作，以及上次断在半截、不知道有没有生效的改动，都要拿到用户确认才执行 */
+    private AgentToolResult enforceApproval(AgentPlanStep step, Map<String, Object> context) {
         AgentTool tool = toolRegistry.get(step.getToolName());
-        if (tool == null || !tool.definition().isDestructive()) {
+        if (tool == null || !(tool.definition().isDestructive() || step.isInterrupted())) {
             context.remove("confirmedAction");
             return null;
         }
@@ -1378,6 +1435,7 @@ public class AgentExecutionService {
         if (result == AgentApprovalService.ApprovalResult.OK) {
             context.put("confirmedAction", true);
             step.getParams().put("requireConfirmation", false);
+            step.setInterrupted(false);
             return null;
         }
 
@@ -1388,16 +1446,18 @@ public class AgentExecutionService {
         data.put("expiresAt", challenge.expiresAt());
         data.put("toolName", step.getToolName());
         data.put("params", step.getParams());
-        data.put("approvalReason", result.name());
+        data.put("approvalReason", step.isInterrupted() ? "INTERRUPTED" : result.name());
         data.put("nextStep", "确认危险操作后，将 agentApprovalToken 原样带回本接口重试。");
         data.put("interactionType", "approval");
         data.put("resumeMode", "approval_token");
         data.put("resumeEndpoint", "/api/ai/agent/approvals/confirm");
-        String message = switch (result) {
-            case EXPIRED_OR_USED -> "审批令牌已过期或已使用，请重新确认";
-            case PARAMS_MISMATCH -> "审批令牌与当前参数不匹配，请重新确认";
-            default -> "危险操作需要服务端二次确认";
-        };
+        String message = step.isInterrupted()
+                ? "上次执行到这一步时服务中断，不确定是否已经生效。请先核对文件状态，再确认是否重新执行"
+                : switch (result) {
+                    case EXPIRED_OR_USED -> "审批令牌已过期或已使用，请重新确认";
+                    case PARAMS_MISMATCH -> "审批令牌与当前参数不匹配，请重新确认";
+                    default -> "危险操作需要服务端二次确认";
+                };
         return AgentToolResult.actionRequired(step.getToolName(), message, data);
     }
 

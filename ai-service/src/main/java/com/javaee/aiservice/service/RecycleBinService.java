@@ -1,5 +1,6 @@
 package com.javaee.aiservice.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.javaee.aiservice.security.BucketPermissionService;
 import com.javaee.aiservice.vo.RecycleBinVO;
 import org.slf4j.Logger;
@@ -34,6 +35,8 @@ public class RecycleBinService {
     private final RedisTemplate<String, Object> redisTemplate;
 
     private final BucketPermissionService bucketPermissionService;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Autowired
     public RecycleBinService(MinIOService minIOService, RedisTemplate<String, Object> redisTemplate, BucketPermissionService bucketPermissionService) {
@@ -173,7 +176,7 @@ public class RecycleBinService {
             long now = System.currentTimeMillis();
 
             for (String key : scanKeys(RECYCLE_PREFIX + "*")) {
-                RecycleBinVO.RecycleFile file = (RecycleBinVO.RecycleFile) redisTemplate.opsForValue().get(key);
+                RecycleBinVO.RecycleFile file = readRecycleFile(key);
                 if (file == null) {
                     continue;
                 }
@@ -240,7 +243,7 @@ public class RecycleBinService {
 
             for (String key : scanKeys(RECYCLE_PREFIX + "*")) {
                 String recycleId = key.substring(RECYCLE_PREFIX.length());
-                RecycleBinVO.RecycleFile file = (RecycleBinVO.RecycleFile) redisTemplate.opsForValue().get(key);
+                RecycleBinVO.RecycleFile file = readRecycleFile(key);
                 if (file != null && now > file.getExpiryTime()) {
                     permanentDelete(recycleId);
                     removedCount++;
@@ -255,11 +258,12 @@ public class RecycleBinService {
     }
 
     private RecycleBinVO.RecycleFile getRecycleFile(String recycleId) {
-        Object value = redisTemplate.opsForValue().get(RECYCLE_PREFIX + recycleId);
-        if (value instanceof RecycleBinVO.RecycleFile file) {
-            return file;
-        }
-        return null;
+        return readRecycleFile(RECYCLE_PREFIX + recycleId);
+    }
+
+    /** Redis 读回来的是 Map（见 RedisConfig），按记录类型转一次。 */
+    private RecycleBinVO.RecycleFile readRecycleFile(String key) {
+        return objectMapper.convertValue(redisTemplate.opsForValue().get(key), RecycleBinVO.RecycleFile.class);
     }
 
     private String recycleObjectName(String recycleId, String originalObjectName) {

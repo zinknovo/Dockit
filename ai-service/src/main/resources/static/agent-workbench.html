@@ -193,7 +193,9 @@
                 <select id="taskStatusFilter" onchange="renderTasks()">
                     <option value="">全部状态</option>
                     <option value="success">success</option>
+                    <option value="running">running</option>
                     <option value="action_required">action_required</option>
+                    <option value="interrupted">interrupted</option>
                     <option value="error">error</option>
                     <option value="cancelled">cancelled</option>
                 </select>
@@ -308,7 +310,7 @@ function escapeHtml(value) {
 
 function statusBadge(status) {
     const s = String(status || 'unknown').toLowerCase();
-    const cls = s.includes('success') || s.includes('indexed') ? 'success' : s.includes('fail') || s.includes('error') ? 'danger' : s.includes('wait') || s.includes('pending') || s.includes('action') ? 'warning' : 'gray';
+    const cls = s.includes('success') || s.includes('indexed') ? 'success' : s.includes('fail') || s.includes('error') ? 'danger' : s.includes('wait') || s.includes('pending') || s.includes('action') || s.includes('interrupt') ? 'warning' : 'gray';
     return `<span class="badge ${cls}">${escapeHtml(status || 'unknown')}</span>`;
 }
 
@@ -733,6 +735,20 @@ async function cancelTask(traceIdArg) {
     await loadTasks();
 }
 
+async function stopTask(traceId) {
+    const resp = await api('/tasks/' + encodeURIComponent(traceId) + '/cancel', { method: 'POST' });
+    await loadTasks();
+    document.getElementById('taskOutput').textContent = JSON.stringify(resp, null, 2);
+}
+
+async function resumeInterrupted(traceId) {
+    const resp = await api('/tasks/' + encodeURIComponent(traceId) + '/continue', { method: 'POST', body: '{}' });
+    const run = dataOf(resp);
+    if (run) renderRun(run);
+    await loadTasks();
+    document.getElementById('taskOutput').textContent = JSON.stringify(resp, null, 2);
+}
+
 async function retryStep(traceIdArg, stepIdArg) {
     const traceId = traceIdArg || document.getElementById('traceId').value.trim();
     const stepId = stepIdArg || document.getElementById('stepId').value.trim();
@@ -774,6 +790,8 @@ function renderTasks(list = lastTasks) {
                 <div class="inline-actions">
                     <button class="secondary" onclick="stopCardClick(event); selectTask('${escapeHtml(t.traceId || '')}')">查看</button>
                     <button class="danger" onclick="stopCardClick(event); cancelTask('${escapeHtml(t.traceId || '')}')">删除</button>
+                    ${t.status === 'running' ? `<button class="secondary" onclick="stopCardClick(event); stopTask('${escapeHtml(t.traceId || '')}')">取消执行</button>` : ''}
+                    ${t.status === 'interrupted' ? `<button onclick="stopCardClick(event); resumeInterrupted('${escapeHtml(t.traceId || '')}')">从断点继续</button>` : ''}
                     ${isActionRequired ? `<button onclick="stopCardClick(event); continueActionRequired('${escapeHtml(t.traceId || '')}')">补充并继续</button>` : ''}
                     ${retryableSteps.length ? `<button onclick="stopCardClick(event); retryStep('${escapeHtml(t.traceId || '')}', '${escapeHtml(retryableSteps[0].id || '')}')">重试失败步骤</button>` : ''}
                 </div>

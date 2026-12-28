@@ -513,19 +513,18 @@ class AgentExecutionServiceTest {
         assertThat(approvalService.verifyAndConsumeDetailed("", "u", "file-delete", Map.of()))
                 .isEqualTo(AgentApprovalService.ApprovalResult.MISSING);
 
-        when(ops.get("agent:approval:t1")).thenReturn(null);
+        when(ops.getAndDelete("agent:approval:t1")).thenReturn(null);
         assertThat(approvalService.verifyAndConsumeDetailed("t1", "u", "file-delete", Map.of()))
                 .isEqualTo(AgentApprovalService.ApprovalResult.EXPIRED_OR_USED);
 
-        when(ops.get("agent:approval:t2")).thenReturn("not-the-fingerprint");
+        when(ops.getAndDelete("agent:approval:t2")).thenReturn("not-the-fingerprint");
         assertThat(approvalService.verifyAndConsumeDetailed("t2", "u", "file-delete", Map.of("objectName", "a")))
                 .isEqualTo(AgentApprovalService.ApprovalResult.PARAMS_MISMATCH);
 
         AgentApprovalService.ApprovalChallenge challenge =
                 approvalService.createChallenge("u", "file-delete", Map.of("objectName", "a"));
-        when(ops.get("agent:approval:" + challenge.token()))
+        when(ops.getAndDelete("agent:approval:" + challenge.token()))
                 .thenReturn(extractFingerprint(approvalService));
-        when(redisTemplate.delete("agent:approval:" + challenge.token())).thenReturn(true);
         assertThat(approvalService.verifyAndConsumeDetailed(challenge.token(), "u", "file-delete", Map.of("objectName", "a")))
                 .isEqualTo(AgentApprovalService.ApprovalResult.OK);
     }

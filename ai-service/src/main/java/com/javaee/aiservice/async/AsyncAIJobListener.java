@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.javaee.aiservice.agent.ChatService;
 import com.javaee.aiservice.agent.execution.AgentExecutionService;
 import com.javaee.aiservice.agent.execution.model.AgentExecutionRequest;
+import com.javaee.aiservice.agent.execution.task.AgentRunInProgressException;
 import com.javaee.aiservice.config.AiRabbitMQConfig;
 import com.javaee.aiservice.dto.AsyncChatDTO;
 import com.javaee.aiservice.dto.KeywordExtractDTO;
@@ -58,6 +59,8 @@ public class AsyncAIJobListener {
             Object result = execute(message);
             asyncAIJobService.markSuccess(message.getJobId(), result);
             log.info("异步AI任务执行成功: jobId={}", message.getJobId());
+        } catch (AgentRunInProgressException e) {
+            log.info("任务还在别处执行，忽略重复投递，由那边写回结果: jobId={}", message.getJobId());
         } catch (Exception e) {
             log.error("异步AI任务执行失败: jobId={}", message.getJobId(), e);
             asyncAIJobService.markFailed(message.getJobId(), e.getMessage());
@@ -107,7 +110,8 @@ public class AsyncAIJobListener {
         ));
         SecurityContextHolder.setContext(jobContext);
         try {
-            return agentExecutionService.execute(request);
+            // 进程中途挂掉时消息会重投：jobId 就是 traceId，重投进来从断点接着跑
+            return agentExecutionService.executeOnce(message.getJobId(), request);
         } finally {
             SecurityContextHolder.clearContext();
             if (previousContext != null && previousContext.getAuthentication() != null) {

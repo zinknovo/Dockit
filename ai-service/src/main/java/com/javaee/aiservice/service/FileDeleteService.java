@@ -1,5 +1,7 @@
 package com.javaee.aiservice.service;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.javaee.aiservice.client.DocumentServiceClient;
 import com.javaee.aiservice.dto.FileDeleteDTO;
 import com.javaee.aiservice.dto.FileRestoreDTO;
@@ -40,6 +42,8 @@ public class FileDeleteService {
 
     private final DocumentServiceClient documentServiceClient;
 
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
     @Autowired
     public FileDeleteService(RecycleBinService recycleBinService, MinIOService minIOService, RedisTemplate<String, Object> redisTemplate, RequestUserContext requestUserContext, BucketPermissionService bucketPermissionService, DocumentServiceClient documentServiceClient) {
         this.recycleBinService = recycleBinService;
@@ -53,6 +57,8 @@ public class FileDeleteService {
     @org.springframework.beans.factory.annotation.Value("${minio.delete.confirmation-timeout:300}")
     private int confirmationTimeout;
 
+    /** 字段没有 getter，Redis 的 JSON 序列化默认只认 public 属性，这里显式按字段读写。 */
+    @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
     public static class DeleteRequest implements Serializable {
         @java.io.Serial
         private static final long serialVersionUID = 1L;
@@ -135,9 +141,9 @@ public class FileDeleteService {
 
         String confirmationToken = dto.getConfirmationToken();
         String key = DELETE_CONFIRM_PREFIX + confirmationToken;
-        Object value = redisTemplate.opsForValue().get(key);
-        redisTemplate.delete(key);
-        DeleteRequest request = value instanceof DeleteRequest deleteRequest ? deleteRequest : null;
+        // GETDEL：同一个确认令牌并发提交，只有一个请求拿得到删除请求
+        Object value = redisTemplate.opsForValue().getAndDelete(key);
+        DeleteRequest request = objectMapper.convertValue(value, DeleteRequest.class);
 
         if (request == null) {
             throw new IllegalArgumentException("确认token无效或已过期");
@@ -208,7 +214,7 @@ public class FileDeleteService {
             int removedCount = 0;
 
             for (String key : scanConfirmKeys()) {
-                DeleteRequest request = (DeleteRequest) redisTemplate.opsForValue().get(key);
+                DeleteRequest request = objectMapper.convertValue(redisTemplate.opsForValue().get(key), DeleteRequest.class);
                 if (request != null && now > request.expiryTime) {
                     redisTemplate.delete(key);
                     removedCount++;

@@ -4,6 +4,7 @@ import com.javaee.aiservice.client.DocumentServiceClient;
 import com.javaee.aiservice.dto.FileDeleteDTO;
 import com.javaee.aiservice.security.BucketPermissionService;
 import com.javaee.aiservice.security.RequestUserContext;
+import com.javaee.aiservice.support.JsonRedisFake;
 import com.javaee.aiservice.vo.FileDeleteVO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,5 +73,24 @@ class FileDeleteServiceTest {
         assertThat(vo.getRecycleId()).isNull();
         assertThat(vo.getStatus()).isEqualTo("deleted");
         assertThat(vo.getMessage()).isEqualTo("文件已永久删除");
+    }
+
+    @Test
+    void confirmationTokenCarriesTheDeleteRequestThroughRedis() throws Exception {
+        ReflectionTestUtils.setField(fileDeleteService, "redisTemplate", new JsonRedisFake().template());
+        ReflectionTestUtils.setField(fileDeleteService, "confirmationTimeout", 300);
+        FileDeleteDTO request = new FileDeleteDTO();
+        request.setBucketName("user-9");
+        request.setObjectName("report.txt");
+        request.setRequireConfirmation(true);
+
+        FileDeleteVO pending = fileDeleteService.deleteFile(request, "9");
+        FileDeleteDTO confirm = new FileDeleteDTO();
+        confirm.setConfirmationToken(pending.getConfirmationToken());
+        FileDeleteVO deleted = fileDeleteService.deleteFile(confirm, "9");
+
+        assertThat(pending.getStatus()).isEqualTo("pending");
+        assertThat(deleted.getStatus()).isEqualTo("deleted");
+        verify(minIOService).deleteFile("user-9", "report.txt");
     }
 }

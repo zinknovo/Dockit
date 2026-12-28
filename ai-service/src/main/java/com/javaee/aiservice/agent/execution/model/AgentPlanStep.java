@@ -26,6 +26,8 @@ public class AgentPlanStep {
     private String riskLevel = "low";
     private boolean requiresApproval;
     private String lastError;
+    /** 上次执行到这一步时进程中断，结果未知；重跑前需要用户确认 */
+    private boolean interrupted;
 
     public AgentPlanStep() {
     }
@@ -155,6 +157,14 @@ public class AgentPlanStep {
 
     public void setRequiresApproval(boolean requiresApproval) {
         this.requiresApproval = requiresApproval;
+    }
+
+    public boolean isInterrupted() {
+        return interrupted;
+    }
+
+    public void setInterrupted(boolean interrupted) {
+        this.interrupted = interrupted;
     }
 
     public String getLastError() {

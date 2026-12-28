@@ -183,7 +183,7 @@ class RagBenchmarkTest {
         return syntheticDocumentOfSize(2_000, seed);
     }
 
-    private static String syntheticDocumentOfSize(int targetChars, int seed) {
+    static String syntheticDocumentOfSize(int targetChars, int seed) {
         StringBuilder sb = new StringBuilder();
         int paragraphs = 4;
         int p = 0;

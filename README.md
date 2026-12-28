@@ -6,7 +6,7 @@
 
 | 能力 | 说明 |
 |---|---|
-| **Agent 智能执行** | 规划 → 执行 → 审批 → 反思的闭环：18 个 Agent Tool（文档读写、文件管理、RAG 检索、文本加工、PPT 生成），高风险步骤（文件恢复/版本切换）人工审批，失败自动重规划，任务快照 7 天可续接，进度经 WebSocket 实时广播 |
+| **Agent 智能执行** | 规划 → 执行 → 审批 → 反思的闭环：18 个 Agent Tool（文档读写、文件管理、RAG 检索、文本加工、PPT 生成），高风险步骤（文件恢复/版本切换）人工审批，失败自动重规划，每步存快照（保留 7 天），服务重启后从断点接着跑，进度经 WebSocket 实时广播 |
 | **RAG 知识库** | Qdrant 向量库（向量 + 内容 payload 同存，命中即取）+ BM25 混合检索 + 跨编码器重排；检索/问答链统一收口（`KnowledgeQueryService`），分阶段耗时埋点接入 AIOps |
 | **文档版本与协作** | 文档版本历史（MinIO 原始文件 + 版本元数据）、批注/评论、多人实时协作（WebSocket + 操作广播） |
 | **多模型接入** | 统一 OpenAI 兼容协议：DeepSeek / 通义千问 / GLM / Kimi / MiniMax / 火山方舟，模型由配置驱动，切换即改配置 |
@@ -87,7 +87,7 @@ mvn test -Dtest='!*ApplicationTests,!AllModelsTest' -Dsurefire.failIfNoSpecified
 mvn -pl ai-service test -Dtest=RagBenchmarkTest -Dbenchmark=true
 ```
 
-> 注意：`*ApplicationTests` / `AllModelsTest` 会启动完整 Spring 上下文，需真实 MySQL/Redis/API Key（加载 `.env` 后运行）。压测报告见 [docs/rag-benchmark.md](docs/rag-benchmark.md)（实测：500/1000 篇规模下检索 P95 ≈ 717ms / 1.2s）。
+> 注意：`*ApplicationTests` / `AllModelsTest` 会启动完整 Spring 上下文，需真实 MySQL/Redis/API Key（加载 `.env` 后运行）。压测报告见 [docs/rag-benchmark.md](docs/rag-benchmark.md)（实测：500/1000 篇规模下检索 P95 ≈ 500ms / 504ms）。
 
 ## 📦 部署
 

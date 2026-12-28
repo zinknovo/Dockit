@@ -1,10 +1,12 @@
 package com.javaee.aiservice.agent.execution.task;
 
+import com.javaee.aiservice.support.JsonRedisFake;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.ZSetOperations;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -103,23 +105,69 @@ class AgentTaskRegistryTest {
     }
 
     @Test
-    void cancelUpdatesSnapshotInRedis() {
-        AgentTaskRegistry registry = registry();
-        // 模拟 Redis 行为：get 返回最近一次 set 的快照
-        java.util.concurrent.atomic.AtomicReference<Map<String, Object>> stored =
-                new java.util.concurrent.atomic.AtomicReference<>(snapshot("alice", "tok-1"));
-        when(valueOps.get("agent:task:trace-1")).thenAnswer(inv -> stored.get());
-        org.mockito.stubbing.Answer<Object> capture = inv -> {
-            stored.set(inv.getArgument(1));
-            return null;
-        };
-        org.mockito.Mockito.doAnswer(capture).when(valueOps)
-                .set(eq("agent:task:trace-1"), any(), eq(7L), eq(TimeUnit.DAYS));
+    void cancellingAWaitingTaskRewritesItsSnapshot() {
+        AgentTaskRegistry registry = new AgentTaskRegistry(new JsonRedisFake().template());
+        Map<String, Object> waiting = snapshot("alice", "tok-1");
+        waiting.put("status", "action_required");
+        registry.save("trace-1", waiting);
 
         assertThat(registry.cancel("trace-1")).isTrue();
 
-        assertThat(registry.isCancelled("trace-1")).isTrue();
+        assertThat(registry.get("trace-1")).containsEntry("status", "cancelled");
         assertThat(registry.cancel("trace-1")).isFalse();
+    }
+
+    @Test
+    void cancellingARunningTaskSurvivesTheNextProgressSave() {
+        AgentTaskRegistry registry = new AgentTaskRegistry(new JsonRedisFake().template());
+        registry.acquireRun("trace-1");
+        registry.save("trace-1", snapshot("alice", null));
+
+        assertThat(registry.cancel("trace-1")).isTrue();
+        registry.save("trace-1", snapshot("alice", null));
+
+        assertThat(registry.isCancelled("trace-1")).isTrue();
+    }
+
+    @Test
+    void onlyOneProcessCanRunATaskAtATime() {
+        RedisTemplate<String, Object> redis = new JsonRedisFake().template();
+        AgentTaskRegistry one = new AgentTaskRegistry(redis);
+        AgentTaskRegistry other = new AgentTaskRegistry(redis, Duration.ofMillis(100));
+
+        assertThat(one.acquireRun("trace-1")).isTrue();
+        assertThat(one.acquireRun("trace-1")).isFalse();
+        assertThat(other.acquireRun("trace-1")).isFalse();
+        assertThat(other.awaitRun("trace-1")).isFalse();
+
+        one.releaseRun("trace-1");
+        assertThat(other.awaitRun("trace-1")).isTrue();
+    }
+
+    @Test
+    void aRunningSnapshotNobodyIsWorkingOnReadsAsInterrupted() {
+        RedisTemplate<String, Object> redis = new JsonRedisFake().template();
+        AgentTaskRegistry registry = new AgentTaskRegistry(redis);
+        registry.acquireRun("trace-1");
+        registry.save("trace-1", snapshot("alice", null));
+        assertThat(new AgentTaskRegistry(redis).get("trace-1")).containsEntry("status", "running");
+
+        registry.releaseRun("trace-1");
+
+        assertThat(registry.get("trace-1")).containsEntry("status", "interrupted");
+        assertThat(registry.listByUser("alice")).singleElement()
+                .satisfies(task -> assertThat(task).containsEntry("status", "interrupted"));
+    }
+
+    @Test
+    void savingOneTaskManyTimesDoesNotPushOthersOutOfMemory() {
+        AgentTaskRegistry registry = new AgentTaskRegistry(null);
+        registry.save("trace-1", snapshot("alice", null));
+        for (int i = 0; i < 300; i++) {
+            registry.save("trace-2", snapshot("alice", null));
+        }
+
+        assertThat(registry.listByUser("alice")).hasSize(2);
     }
 
     @Test

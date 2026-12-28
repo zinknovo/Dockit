@@ -5,23 +5,33 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.*;
 
 /**
  * 对话管理器
  * 管理对话生命周期和消息历史
  * 支持多轮对话和上下文管理
+ *
+ * <p>一个对话在 Redis 里占两个 key，另有一个按用户的索引：
+ * <ul>
+ *   <li>{@code conv:{id}}：Hash，userId / createdAt / updatedAt</li>
+ *   <li>{@code conv:{id}:messages}：List，RPUSH 追加、LTRIM 只留最近 maxMessages 条。
+ *       每条命令各自原子，同一对话并发写不会互相覆盖</li>
+ *   <li>{@code conv:user:{userId}}：ZSet，member 是对话 id，score 是最近活动时间，
+ *       列对话不用扫全部 conv:*</li>
+ * </ul>
  */
 @Component
 public class ConversationManager {
 
     private static final Logger log = LoggerFactory.getLogger(ConversationManager.class);
     private static final String CONVERSATION_PREFIX = "conv:";
-    private static final String USER_PREFIX = "user:";
+    private static final String MESSAGES_SUFFIX = ":messages";
+    private static final String USER_INDEX_PREFIX = "conv:user:";
 
     private final RedisTemplate<String, Object> redisTemplate;
 
@@ -36,6 +46,8 @@ public class ConversationManager {
     @Value("${ai.conversation.expiry-hours:24}")
     private int expiryHours;
 
+    private Clock clock = Clock.systemDefaultZone();
+
     /**
      * 创建新对话
      * @param userId 用户ID
@@ -44,15 +56,16 @@ public class ConversationManager {
     public String createConversation(String userId) {
         String conversationId = UUID.randomUUID().toString();
         String key = CONVERSATION_PREFIX + conversationId;
+        long now = clock.millis();
 
         Map<String, Object> conversation = new HashMap<>();
         conversation.put("userId", userId);
-        conversation.put("createdAt", System.currentTimeMillis());
-        conversation.put("updatedAt", System.currentTimeMillis());
-        conversation.put("messages", new ArrayList<String>());
+        conversation.put("createdAt", now);
+        conversation.put("updatedAt", now);
 
         redisTemplate.opsForHash().putAll(key, conversation);
-        redisTemplate.expire(key, java.time.Duration.ofHours(expiryHours));
+        redisTemplate.expire(key, ttl());
+        indexForUser(userId, conversationId, now);
 
         log.info("创建新对话: userId={}, conversationId={}", userId, conversationId);
         return conversationId;
@@ -66,25 +79,22 @@ public class ConversationManager {
      */
     public void addMessage(String conversationId, String userMessage, String assistantMessage) {
         String key = CONVERSATION_PREFIX + conversationId;
-        
-        @SuppressWarnings("unchecked")
-        List<String> messages = (List<String>) redisTemplate.opsForHash().get(key, "messages");
-        if (messages == null) {
-            messages = new ArrayList<>();
+        String messagesKey = key + MESSAGES_SUFFIX;
+        long now = clock.millis();
+
+        Long length = redisTemplate.opsForList().rightPushAll(messagesKey,
+                List.<Object>of("User: " + userMessage, "Assistant: " + assistantMessage));
+        redisTemplate.opsForList().trim(messagesKey, -maxMessages, -1);
+        redisTemplate.expire(messagesKey, ttl());
+        redisTemplate.opsForHash().put(key, "updatedAt", now);
+        redisTemplate.expire(key, ttl());
+        Object owner = redisTemplate.opsForHash().get(key, "userId");
+        if (owner != null) {
+            indexForUser(String.valueOf(owner), conversationId, now);
         }
 
-        messages.add("User: " + userMessage);
-        messages.add("Assistant: " + assistantMessage);
-
-        if (messages.size() > maxMessages) {
-            messages = messages.subList(messages.size() - maxMessages, messages.size());
-        }
-
-        redisTemplate.opsForHash().put(key, "messages", messages);
-        redisTemplate.opsForHash().put(key, "updatedAt", System.currentTimeMillis());
-        redisTemplate.expire(key, java.time.Duration.ofHours(expiryHours));
-
-        log.debug("添加消息到对话: conversationId={}, messageCount={}", conversationId, messages.size());
+        log.debug("添加消息到对话: conversationId={}, messageCount={}",
+                conversationId, length == null ? null : Math.min(length, maxMessages));
     }
 
     /**
@@ -93,11 +103,11 @@ public class ConversationManager {
      * @return 消息列表
      */
     public List<String> getConversationHistory(String conversationId) {
-        String key = CONVERSATION_PREFIX + conversationId;
-        
-        @SuppressWarnings("unchecked")
-        List<String> messages = (List<String>) redisTemplate.opsForHash().get(key, "messages");
-        return messages != null ? messages : Collections.emptyList();
+        List<Object> messages = redisTemplate.opsForList().range(CONVERSATION_PREFIX + conversationId + MESSAGES_SUFFIX, 0, -1);
+        if (messages == null) {
+            return Collections.emptyList();
+        }
+        return messages.stream().map(String::valueOf).toList();
     }
 
     /**
@@ -106,7 +116,11 @@ public class ConversationManager {
      */
     public void deleteConversation(String conversationId) {
         String key = CONVERSATION_PREFIX + conversationId;
-        redisTemplate.delete(key);
+        Object owner = redisTemplate.opsForHash().get(key, "userId");
+        redisTemplate.delete(List.of(key, key + MESSAGES_SUFFIX));
+        if (owner != null) {
+            redisTemplate.opsForZSet().remove(USER_INDEX_PREFIX + owner, conversationId);
+        }
         log.info("删除对话: conversationId={}", conversationId);
     }
 
@@ -140,26 +154,26 @@ public class ConversationManager {
     }
 
     /**
-     * 获取用户的所有对话
+     * 获取用户的所有对话，最近有活动的排在前面
      * @param userId 用户ID
      * @return 对话ID列表
      */
     public List<String> getUserConversations(String userId) {
         try {
+            String indexKey = USER_INDEX_PREFIX + userId;
+            Set<Object> ids = redisTemplate.opsForZSet().reverseRange(indexKey, 0, -1);
+            if (ids == null || ids.isEmpty()) {
+                return Collections.emptyList();
+            }
             List<String> conversationIds = new ArrayList<>();
-            ScanOptions options = ScanOptions.scanOptions().match(CONVERSATION_PREFIX + "*").count(200).build();
-            var connectionFactory = redisTemplate.getConnectionFactory();
-            if (connectionFactory == null) {
-                return conversationIds;
-            }
-            try (var cursor = connectionFactory.getConnection().scan(options)) {
-                while (cursor.hasNext()) {
-                    String key = new String(cursor.next(), StandardCharsets.UTF_8);
-                    String convUserId = (String) redisTemplate.opsForHash().get(key, "userId");
-                if (userId.equals(convUserId)) {
-                    conversationIds.add(key.substring(CONVERSATION_PREFIX.length()));
+            for (Object id : ids) {
+                String conversationId = String.valueOf(id);
+                if (Boolean.TRUE.equals(redisTemplate.hasKey(CONVERSATION_PREFIX + conversationId))) {
+                    conversationIds.add(conversationId);
+                } else {
+                    // 对话本身已过期，索引里顺手摘掉
+                    redisTemplate.opsForZSet().remove(indexKey, conversationId);
                 }
-            }
             }
             return conversationIds;
         } catch (Exception e) {
@@ -176,11 +190,21 @@ public class ConversationManager {
     public Map<String, Object> getConversationInfo(String conversationId) {
         String key = CONVERSATION_PREFIX + conversationId;
         Map<Object, Object> hash = redisTemplate.opsForHash().entries(key);
-        
+
         Map<String, Object> info = new HashMap<>();
         for (Map.Entry<Object, Object> entry : hash.entrySet()) {
             info.put(entry.getKey().toString(), entry.getValue());
         }
         return info;
+    }
+
+    private void indexForUser(String userId, String conversationId, long activityAt) {
+        String indexKey = USER_INDEX_PREFIX + userId;
+        redisTemplate.opsForZSet().add(indexKey, conversationId, activityAt);
+        redisTemplate.expire(indexKey, ttl());
+    }
+
+    private Duration ttl() {
+        return Duration.ofHours(expiryHours);
     }
 }

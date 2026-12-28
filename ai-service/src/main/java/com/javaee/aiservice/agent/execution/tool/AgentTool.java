@@ -29,4 +29,12 @@ public interface AgentTool {
     default Set<String> contextOverrideKeys() {
         return Set.of();
     }
+
+    /**
+     * 执行到一半进程中断后，能不能不问用户直接重跑。会改动文件的工具返回 false：
+     * 中断时不知道改动生效了没有，重跑前要先让用户确认。
+     */
+    default boolean replayable() {
+        return !definition().isDestructive();
+    }
 }

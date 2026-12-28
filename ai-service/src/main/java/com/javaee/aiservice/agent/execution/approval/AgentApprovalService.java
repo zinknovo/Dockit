@@ -41,8 +41,9 @@ public class AgentApprovalService {
         if (token == null || token.isBlank()) {
             return ApprovalResult.MISSING;
         }
-        String key = PREFIX + token;
-        Object expected = redisTemplate.opsForValue().get(key);
+        // GETDEL：取出和删除是同一条命令，同一个令牌并发确认只有一个请求拿得到。
+        // 参数对不上也一并作废：令牌出现在参数被改过的请求里就不再可信，执行器会签发新令牌让用户重新确认。
+        Object expected = redisTemplate.opsForValue().getAndDelete(PREFIX + token);
         if (expected == null) {
             return ApprovalResult.EXPIRED_OR_USED;
         }
@@ -50,7 +51,6 @@ public class AgentApprovalService {
         if (!expected.toString().equals(actual)) {
             return ApprovalResult.PARAMS_MISMATCH;
         }
-        redisTemplate.delete(key);
         return ApprovalResult.OK;
     }
 
@@ -69,7 +69,9 @@ public class AgentApprovalService {
         String objectName = String.valueOf(params.getOrDefault("objectName", ""));
         String targetVersionId = String.valueOf(params.getOrDefault("targetVersionId", ""));
         String recycleId = String.valueOf(params.getOrDefault("recycleId", ""));
-        String raw = userId + "|" + toolName + "|" + objectName + "|" + targetVersionId + "|" + recycleId;
+        String documentId = String.valueOf(params.getOrDefault("documentId", ""));
+        String raw = userId + "|" + toolName + "|" + objectName + "|" + targetVersionId + "|" + recycleId
+                + "|" + documentId;
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(digest.digest(raw.getBytes(StandardCharsets.UTF_8)));

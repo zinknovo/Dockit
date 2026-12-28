@@ -125,7 +125,7 @@ public class AgentController {
      * 任务运行 - 取消挂起的 Agent 任务。
      */
     @PostMapping("/tasks/{traceId}/cancel")
-    @Operation(summary = "取消Agent任务", description = "在主循环下一次迭代入口生效；终态任务不会被覆盖")
+    @Operation(summary = "取消Agent任务", description = "正在执行的任务在下一步之前停下；终态任务不会被覆盖")
     public Result<Boolean> cancelTask(@PathVariable String traceId) {
         Map<String, Object> snapshot = agentTaskRegistry.get(traceId);
         if (snapshot != null && !snapshot.isEmpty()
@@ -152,10 +152,10 @@ public class AgentController {
     }
 
     /**
-     * 任务运行 - 续接 action_required 任务。
+     * 任务运行 - 续接等待用户（action_required）或执行中断（interrupted）的任务。
      */
     @PostMapping("/tasks/{traceId}/continue")
-    @Operation(summary = "续接Agent任务", description = "对处于 action_required 状态的任务补充信息后继续执行")
+    @Operation(summary = "续接Agent任务", description = "action_required 的任务补充信息后继续执行；interrupted 的任务从断点接着跑，请求体传 {} 即可")
     public Result<Map<String, Object>> continueTask(
             @PathVariable String traceId,
             @RequestBody AgentExecutionRequest request) {

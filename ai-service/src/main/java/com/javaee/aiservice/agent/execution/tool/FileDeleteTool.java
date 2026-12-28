@@ -60,6 +60,12 @@ public class FileDeleteTool implements AgentTool {
         return Set.of("objectName", "bucketName", "documentId");
     }
 
+    /** 删除不可恢复。中断后同名文件可能已被重新上传，不能自动再删一次 */
+    @Override
+    public boolean replayable() {
+        return false;
+    }
+
     private static String resolveObjectName(Map<String, Object> params, Map<String, Object> context, String task) {
         return AgentToolSupport.firstNonBlank(
                 AgentToolSupport.asString(params.get("objectName")),

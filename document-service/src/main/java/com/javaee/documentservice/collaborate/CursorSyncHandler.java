@@ -45,22 +45,40 @@ public class CursorSyncHandler {
 
         if (cursorMap != null) {
             for (Map.Entry<Object, Object> entry : cursorMap.entrySet()) {
-                String userId = entry.getKey().toString();
-                String value = entry.getValue().toString();
-                String[] parts = value.split(":", 4);
-                if (parts.length >= 4) {
-                    CursorPosition cursor = new CursorPosition();
-                    cursor.setDocumentId(documentId);
-                    cursor.setUserId(userId);
-                    cursor.setUserName(parts[0]);
-                    cursor.setFrom(Integer.parseInt(parts[1]));
-                    cursor.setTo(Integer.parseInt(parts[2]));
-                    cursor.setTimestamp(Long.parseLong(parts[3]));
+                CursorPosition cursor = parseCursor(documentId, entry.getKey().toString(), entry.getValue().toString());
+                if (cursor != null) {
                     cursors.add(cursor);
                 }
             }
         }
         return cursors;
+    }
+
+    /**
+     * 值是「用户名:from:to:时间戳」。后三段是数字，从右往左切，用户名里带冒号也切得对；
+     * 格式不对的条目跳过，不让一条坏数据拖垮整篇文档的光标列表。
+     */
+    private CursorPosition parseCursor(String documentId, String userId, String value) {
+        int timestampAt = value.lastIndexOf(':');
+        int toAt = timestampAt > 0 ? value.lastIndexOf(':', timestampAt - 1) : -1;
+        int fromAt = toAt > 0 ? value.lastIndexOf(':', toAt - 1) : -1;
+        if (fromAt < 0) {
+            log.warn("跳过格式不对的光标: documentId={}, userId={}", documentId, userId);
+            return null;
+        }
+        try {
+            CursorPosition cursor = new CursorPosition();
+            cursor.setDocumentId(documentId);
+            cursor.setUserId(userId);
+            cursor.setUserName(value.substring(0, fromAt));
+            cursor.setFrom(Integer.parseInt(value.substring(fromAt + 1, toAt)));
+            cursor.setTo(Integer.parseInt(value.substring(toAt + 1, timestampAt)));
+            cursor.setTimestamp(Long.parseLong(value.substring(timestampAt + 1)));
+            return cursor;
+        } catch (NumberFormatException e) {
+            log.warn("跳过格式不对的光标: documentId={}, userId={}", documentId, userId);
+            return null;
+        }
     }
 
     public void removeCursor(String documentId, String userId) {

@@ -1,9 +1,5 @@
 package com.javaee.common.config;
 
-import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.annotation.PropertyAccessor;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.jsontype.impl.LaissezFaireSubTypeValidator;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,7 +17,10 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 public class RedisConfig {
 
     /**
-     * 配置RedisTemplate，使用Jackson2JsonRedisSerializer进行序列化
+     * key 存字符串，value 存不带类型信息的 JSON。
+     * 读回来的是 Map、List 和基础类型，不是写入时的那个类，读取方要按目标类型
+     * ObjectMapper.convertValue 一次。不开 default typing：类名不进存储格式，
+     * 也不给多态反序列化留口子。没有 getter 的类要显式标出字段可见性才写得进去。
      * @param connectionFactory Redis连接工厂
      * @return RedisTemplate实例
      */
@@ -31,9 +30,6 @@ public class RedisConfig {
         template.setConnectionFactory(connectionFactory);
 
         Jackson2JsonRedisSerializer<Object> jackson2JsonRedisSerializer = new Jackson2JsonRedisSerializer<>(Object.class);
-        ObjectMapper objectMapper = new ObjectMapper();
-        objectMapper.setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.ANY);
-        objectMapper.activateDefaultTyping(LaissezFaireSubTypeValidator.instance, ObjectMapper.DefaultTyping.NON_FINAL);
 
         StringRedisSerializer stringRedisSerializer = new StringRedisSerializer();
 

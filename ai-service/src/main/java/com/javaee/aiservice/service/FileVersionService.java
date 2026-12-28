@@ -1,5 +1,7 @@
 package com.javaee.aiservice.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.javaee.aiservice.dto.FileVersionDTO;
 import com.javaee.aiservice.dto.FileVersionSwitchDTO;
 import com.javaee.aiservice.security.BucketPermissionService;
@@ -36,6 +38,8 @@ public class FileVersionService {
     private final BucketPermissionService bucketPermissionService;
 
     private final RequestUserContext requestUserContext;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Autowired
     public FileVersionService(MinIOService minIOService, RedisTemplate<String, Object> redisTemplate, BucketPermissionService bucketPermissionService, RequestUserContext requestUserContext) {
@@ -226,13 +230,11 @@ public class FileVersionService {
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /** Redis 读回来的是 Map 列表（见 RedisConfig），按版本类型转一次。 */
     private List<FileVersionVO.VersionInfo> loadVersions(String key) {
-        Object value = redisTemplate.opsForValue().get(key);
-        if (value instanceof List<?> list) {
-            return new ArrayList<>((List<FileVersionVO.VersionInfo>) list);
-        }
-        return new ArrayList<>();
+        List<FileVersionVO.VersionInfo> versions = objectMapper.convertValue(
+                redisTemplate.opsForValue().get(key), new TypeReference<List<FileVersionVO.VersionInfo>>() {});
+        return versions == null ? new ArrayList<>() : new ArrayList<>(versions);
     }
 
     private void saveVersions(String key, List<FileVersionVO.VersionInfo> versions) {

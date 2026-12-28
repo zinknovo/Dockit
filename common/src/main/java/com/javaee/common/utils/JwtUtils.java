@@ -6,6 +6,8 @@ import com.javaee.common.exception.TokenException;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
@@ -16,13 +18,26 @@ import java.util.Map;
 /**
  * @author qxk
  * @description: JWT工具（生成/解析/验证）
+ * 签名密钥来自环境变量 JWT_SECRET，签发和校验令牌的服务必须用同一个值。
  */
+@Component
 public class JwtUtils {
 
-    private static final String SECRET_KEY = "dockit-secret-key-for-jwt-token-generation-and-validation-2024";
-    private static final SecretKey KEY = Keys.hmacShaKeyFor(SECRET_KEY.getBytes(StandardCharsets.UTF_8));
+    /** HMAC-SHA256 要求的最小密钥长度 */
+    private static final int MIN_SECRET_BYTES = 32;
     private static final long TOKEN_EXPIRATION = 30 * 60 * 1000;
     private static final long REFRESH_TOKEN_EXPIRATION = 7 * 24 * 60 * 60 * 1000;
+
+    private final SecretKey key;
+
+    public JwtUtils(@Value("${jwt.secret:}") String secret) {
+        byte[] bytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < MIN_SECRET_BYTES) {
+            throw new IllegalStateException("环境变量 JWT_SECRET 没有设置，或不足 " + MIN_SECRET_BYTES
+                    + " 字节。用 openssl rand -base64 48 生成一个，网关和各服务使用同一个值");
+        }
+        this.key = Keys.hmacShaKeyFor(bytes);
+    }
 
     /**
      * 生成访问令牌
@@ -30,7 +45,7 @@ public class JwtUtils {
      * @param username 用户名
      * @return 令牌
      */
-    public static String generateToken(Long userId, String username) {
+    public String generateToken(Long userId, String username) {
         Map<String, Object> claims = new HashMap<>();
         claims.put(CommonConstant.TOKEN_CLAIM_USER_ID, userId);
         claims.put(CommonConstant.TOKEN_CLAIM_USERNAME, username);
@@ -44,7 +59,7 @@ public class JwtUtils {
      * @param role 角色
      * @return 令牌
      */
-    public static String generateToken(Long userId, String username, String role) {
+    public String generateToken(Long userId, String username, String role) {
         Map<String, Object> claims = new HashMap<>();
         claims.put(CommonConstant.TOKEN_CLAIM_USER_ID, userId);
         claims.put(CommonConstant.TOKEN_CLAIM_USERNAME, username);
@@ -57,7 +72,7 @@ public class JwtUtils {
      * @param userId 用户ID
      * @return 刷新令牌
      */
-    public static String generateRefreshToken(Long userId) {
+    public String generateRefreshToken(Long userId) {
         Map<String, Object> claims = new HashMap<>();
         claims.put(CommonConstant.TOKEN_CLAIM_USER_ID, userId);
         return generateToken(claims, REFRESH_TOKEN_EXPIRATION);
@@ -69,14 +84,14 @@ public class JwtUtils {
      * @param expiration 过期时间
      * @return 令牌
      */
-    private static String generateToken(Map<String, Object> claims, long expiration) {
+    private String generateToken(Map<String, Object> claims, long expiration) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + expiration);
         return Jwts.builder()
                 .claims(claims)
                 .issuedAt(now)
                 .expiration(expiryDate)
-                .signWith(KEY)
+                .signWith(key)
                 .compact();
     }
 
@@ -85,10 +100,10 @@ public class JwtUtils {
      * @param token 令牌
      * @return 声明
      */
-    public static Claims parseToken(String token) {
+    public Claims parseToken(String token) {
         try {
             return Jwts.parser()
-                    .verifyWith(KEY)
+                    .verifyWith(key)
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
@@ -102,7 +117,7 @@ public class JwtUtils {
      * @param token 令牌
      * @return 是否有效
      */
-    public static boolean validateToken(String token) {
+    public boolean validateToken(String token) {
         try {
             parseToken(token);
             return true;
@@ -116,7 +131,7 @@ public class JwtUtils {
      * @param token 令牌
      * @return 用户ID
      */
-    public static Long getUserId(String token) {
+    public Long getUserId(String token) {
         Claims claims = parseToken(token);
         return claims.get(CommonConstant.TOKEN_CLAIM_USER_ID, Long.class);
     }
@@ -126,7 +141,7 @@ public class JwtUtils {
      * @param token 令牌
      * @return 用户名
      */
-    public static String getUsername(String token) {
+    public String getUsername(String token) {
         Claims claims = parseToken(token);
         return claims.get(CommonConstant.TOKEN_CLAIM_USERNAME, String.class);
     }
@@ -136,7 +151,7 @@ public class JwtUtils {
      * @param token 令牌
      * @return 角色
      */
-    public static String getRole(String token) {
+    public String getRole(String token) {
         Claims claims = parseToken(token);
         return claims.get(CommonConstant.TOKEN_CLAIM_ROLE, String.class);
     }
@@ -146,7 +161,7 @@ public class JwtUtils {
      * @param token 令牌
      * @return 是否过期
      */
-    public static boolean isTokenExpired(String token) {
+    public boolean isTokenExpired(String token) {
         try {
             Claims claims = parseToken(token);
             Date expiration = claims.getExpiration();

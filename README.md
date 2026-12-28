@@ -42,7 +42,7 @@
 
 ```bash
 cp .env.example .env
-# 编辑 .env：填入 OPENAI_API_KEY（智谱 GLM）/ DASHSCOPE_API_KEY 等外部模型密钥
+# 编辑 .env：用 openssl rand -base64 48 生成 JWT_SECRET，再填入 OPENAI_API_KEY（智谱 GLM）/ DASHSCOPE_API_KEY 等外部模型密钥
 ```
 
 ### 2. 一键启动（基础设施 + 微服务）
@@ -111,3 +111,4 @@ mvn -pl ai-service test -Dtest=RagBenchmarkTest -Dbenchmark=true
 - 文档级 `Document Access` 访问控制
 - 敏感操作（文件恢复、版本切换）需要**人工审批**（approval token 绑定操作 + 参数指纹）
 - `.env` 不入库；生产密钥通过环境变量注入
+- JWT 签名密钥来自 `JWT_SECRET`，没有默认值，缺失或不足 32 字节时服务拒绝启动

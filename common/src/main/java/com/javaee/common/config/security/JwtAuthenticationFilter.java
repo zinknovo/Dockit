@@ -24,6 +24,12 @@ import java.util.List;
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    private final JwtUtils jwtUtils;
+
+    public JwtAuthenticationFilter(JwtUtils jwtUtils) {
+        this.jwtUtils = jwtUtils;
+    }
+
     @Override
     protected void doFilterInternal(@NonNull jakarta.servlet.http.HttpServletRequest request,
                                      @NonNull jakarta.servlet.http.HttpServletResponse response,
@@ -37,9 +43,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String token = authHeader.substring("Bearer ".length());
                 
                 // 验证令牌
-                if (JwtUtils.validateToken(token)) {
+                if (jwtUtils.validateToken(token)) {
                     // 解析令牌获取用户信息
-                    Claims claims = JwtUtils.parseToken(token);
+                    Claims claims = jwtUtils.parseToken(token);
                     Long userId = claims.get("userId", Long.class);
                     String role = claims.get("role", String.class);
                     List<SimpleGrantedAuthority> authorities = new ArrayList<>();

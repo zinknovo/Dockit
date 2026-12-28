@@ -41,7 +41,7 @@
 
 ## 关键机制
 
-1. **认证链路**：web → gateway 的 `AuthGlobalFilter` 校验 JWT → 透传用户身份；各服务经 common 的 `JwtAuthenticationFilter` / `RequestUserContext` 解析当前用户。登录后签发 access + refresh token。
+1. **认证链路**：web → gateway 的 `AuthGlobalFilter` 校验 JWT → 透传用户身份；各服务经 common 的 `JwtAuthenticationFilter` / `RequestUserContext` 解析当前用户。登录后签发 access + refresh token。签名密钥来自环境变量 `JWT_SECRET`，签发方（user-service）和校验方（网关、其余服务）用同一个值，缺失或不足 32 字节时服务拒绝启动。
 2. **文件权限模型**：每个用户有独立 **bucket**（MinIO 隔离），校验逻辑单一实现于 common 的 `BucketPermissionChecker`（纯逻辑，无用户上下文依赖），file/ai/document 各留一个薄适配器注入自己的用户上下文（SecurityContextHolder / RequestUserContext），防越权访问他人文件。
 3. **异步任务**：文件上传/下载/删除、AI 模型请求等耗时操作走 RabbitMQ 任务队列（各服务独立 exchange：`file.*`、`gateway.*`、`ai.*`），生产者/消费者解耦。
 4. **RAG 链路**：document → 切分（定长/语义/章节策略）→ 向量化 → Qdrant（向量 + 原文内容/元数据同存 payload，命中即取）→ 混合检索（向量 + BM25 双通道，召回层 RRF 融合）+ rerank → 回答。BM25 通道由内存倒排索引（`InvertedIndex`，CJK bigram 分词、真实 DF/IDF、k1=1.2/b=0.75）承载：进程启动后首次 BM25 查询时从 Qdrant 一次性装载存量分段，此后随知识库写入/删除同步维护，替代此前"每次查询全量滚动扫描逐条打分"的实现（Qdrant 仍是事实源）。两路候选经 `RecallFusion` 融合，`ai.rag.fusion-mode` 可配：`RRF`（倒数排名融合，分数尺度无关，默认）/ `UNION`（旧语义：向量优先、BM25 补位，作回归锚点与逃生门）。检索与问答链统一收口在 ai-service 的 `KnowledgeQueryService`（`search` 纯检索 / `ask` 问答），RagController `/query` 与 Agent Tool（rag-answer / rag-search）共用，不再各自拼装；`apiModelName` 适配层把内部模型名映射到各厂商实际模型名。检索链路埋点（`rag.embedding`/`rag.vector-search`/`rag.rerank`/`rag.search`）接入 AIOps 监控。

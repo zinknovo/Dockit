@@ -31,10 +31,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
     private final BCryptPasswordEncoder passwordEncoder;
 
+    private final JwtUtils jwtUtils;
+
     @Autowired
-    public UserServiceImpl(UserMapper userMapper, BCryptPasswordEncoder passwordEncoder) {
+    public UserServiceImpl(UserMapper userMapper, BCryptPasswordEncoder passwordEncoder, JwtUtils jwtUtils) {
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
+        this.jwtUtils = jwtUtils;
     }
 
     @Override
@@ -60,8 +63,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
 
         // 生成令牌
-        String accessToken = JwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole());
-        String refreshToken = JwtUtils.generateRefreshToken(user.getId());
+        String accessToken = jwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole());
+        String refreshToken = jwtUtils.generateRefreshToken(user.getId());
 
         // 构建响应
         LoginVO loginVO = new LoginVO();
@@ -137,13 +140,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         ValidateUtils.notEmpty(refreshToken, "刷新令牌不能为空");
         try {
             // 解析刷新令牌
-            Long userId = JwtUtils.getUserId(refreshToken);
+            Long userId = jwtUtils.getUserId(refreshToken);
             User user = getById(userId);
             if (user == null) {
                 throw new BusinessException(ErrorCodeEnum.USER_NOT_FOUND);
             }
             // 生成新的访问令牌
-            return JwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole());
+            return jwtUtils.generateToken(user.getId(), user.getUsername(), user.getRole());
         } catch (Exception e) {
             throw new BusinessException(ErrorCodeEnum.TOKEN_ERROR);
         }

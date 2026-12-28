@@ -30,9 +30,12 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
     private final RabbitMQUtil rabbitMQUtil;
 
+    private final JwtUtils jwtUtils;
+
     @Autowired
-    public AuthGlobalFilter(RabbitMQUtil rabbitMQUtil) {
+    public AuthGlobalFilter(RabbitMQUtil rabbitMQUtil, JwtUtils jwtUtils) {
         this.rabbitMQUtil = rabbitMQUtil;
+        this.jwtUtils = jwtUtils;
     }
 
     // 不需要鉴权的路径
@@ -73,7 +76,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         String token = authHeader.substring(7);
 
         // 验证令牌
-        if (!JwtUtils.validateToken(token)) {
+        if (!jwtUtils.validateToken(token)) {
             log.warn("令牌无效: {} {}", method, path);
             sendGatewayAlert("INVALID_TOKEN", "无效的访问令牌: " + path);
             return unauthorized(exchange);
@@ -81,9 +84,9 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
         // 令牌有效，将用户信息存储到请求头中
         try {
-            Long userId = JwtUtils.getUserId(token);
-            String username = JwtUtils.getUsername(token);
-            String role = JwtUtils.getRole(token);
+            Long userId = jwtUtils.getUserId(token);
+            String username = jwtUtils.getUsername(token);
+            String role = jwtUtils.getRole(token);
 
             // 创建新的请求头
             ServerHttpRequest.Builder requestBuilder = request.mutate();

@@ -2,6 +2,7 @@ package com.javaee.aiservice.rag;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,10 +12,12 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -23,13 +26,13 @@ import java.util.Map;
 /**
  * 文档向量化器
  * 负责将文档内容转换为向量表示
- * 通过 OpenAI 兼容 embeddings 端点调用（当前指向火山方舟 doubao-embedding-vision，
- * 也兼容 DashScope /compatible-mode 等一切 OpenAI 兼容 embedding 服务）
+ * 通过 OpenAI 兼容 embeddings 端点调用，端点和模型由 spring.ai.embedding 配置决定
  */
 @Component
 public class DocumentVectorizer {
 
     private static final Logger log = LoggerFactory.getLogger(DocumentVectorizer.class);
+    private static final int CONNECT_TIMEOUT_MS = 5_000;
 
     @Value("${spring.ai.embedding.api-key}")
     private String apiKey;
@@ -40,12 +43,24 @@ public class DocumentVectorizer {
     @Value("${spring.ai.embedding.model:doubao-embedding-vision}")
     private String model;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    /** 单次请求的读超时。连同重试，接口一直没响应时约 46 秒失败，早于网关的 60 秒 */
+    @Value("${spring.ai.embedding.timeout-ms:10000}")
+    private int timeoutMs;
+
+    private RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @PostConstruct
+    void createRestTemplate() {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        requestFactory.setReadTimeout(timeoutMs);
+        restTemplate = new RestTemplate(requestFactory);
+    }
 
     /**
      * 将文本向量化
-     * 429（限流）或 5xx 时指数退避重试，最多 3 次
+     * 429（限流）、5xx 或超时会重试，最多 3 次，依次等 1、2、3 秒
      * @param text 文本内容
      * @return 向量表示
      */
@@ -108,7 +123,7 @@ public class DocumentVectorizer {
                     throw new RuntimeException("批量向量化失败: " + e.getMessage(), e);
                 }
                 long waitMs = 1000L * (attempt + 1);
-                log.warn("Embedding API限流/服务不可用，{}ms 后重试 (第{}次): {}", waitMs, attempt + 1, e.getMessage());
+                log.warn("Embedding API限流/服务不可用/超时，{}ms 后重试 (第{}次): {}", waitMs, attempt + 1, e.getMessage());
                 try {
                     Thread.sleep(waitMs);
                 } catch (InterruptedException ie) {
@@ -120,13 +135,16 @@ public class DocumentVectorizer {
     }
 
     /**
-     * 429（限流）与 5xx（服务端瞬时故障）可重试；4xx 其余不可重试。
+     * 429（限流）、5xx（服务端瞬时故障）与超时可重试；4xx 其余不可重试。
      * 按状态码判定而非消息字符串（消息里 "500 ..." 匹配不到 " 5" 这类脆弱子串）。
      */
     private boolean isRetryable(Exception e) {
         if (e instanceof HttpStatusCodeException ex) {
             int status = ex.getStatusCode().value();
             return status == 429 || status >= 500;
+        }
+        if (e.getCause() instanceof SocketTimeoutException) {
+            return true;
         }
         String message = e.getMessage();
         return message != null && (message.contains("429") || message.contains("Too Many"));

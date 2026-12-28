@@ -51,6 +51,8 @@ public class MultiModelConfig {
          */
         private String apiModelName;
         private boolean enabled = true;
+        /** 回答是流式接收的，多久没有新内容就算卡住（毫秒）；不限制整个回答的总时长 */
+        private int timeoutMs = 60_000;
 
         public String getProvider() {
             return provider;
@@ -106,6 +108,14 @@ public class MultiModelConfig {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+
+        public int getTimeoutMs() {
+            return timeoutMs;
+        }
+
+        public void setTimeoutMs(int timeoutMs) {
+            this.timeoutMs = timeoutMs;
         }
     }
 }

@@ -24,6 +24,6 @@ public class OpenAICompatProvider implements AIServiceProvider {
         }
         String modelName = config.getName() != null && !config.getName().isEmpty() ? config.getName() : modelCode;
         return new OpenAIAIService(config.getApiKey(), config.getBaseUrl(),
-                modelCode, modelName, config.getApiModelName(), config.isEnabled());
+                modelCode, modelName, config.getApiModelName(), config.isEnabled(), config.getTimeoutMs());
     }
 }

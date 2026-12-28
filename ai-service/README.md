@@ -48,6 +48,8 @@ set -a; source .env; set +a
 
 加模型只改 `application.yml` 的 `spring.ai.models.list`。换 embedding 模型要先删掉 Qdrant 的 `dockit-docs`，再重新入库。
 
+模型的回答是流式接收的，60 秒没有新内容就按失败处理。有的模型思考时不吐内容，在它的条目里加 `timeout-ms` 调大。
+
 ## 测试
 
 ```bash

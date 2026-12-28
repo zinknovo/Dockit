@@ -52,6 +52,7 @@ spring:
     models:
       default-model: glm-5.3-flashx
       # 模型注册表：code -> (provider, name, 端点, 实际模型名)。加模型只加配置，无需改代码。
+      # 条目里可加 timeout-ms：多久收不到新内容就算卡住，默认 60000；思考时不吐内容的模型要调大
       # chat 三条目当前全部指向智谱 GLM OpenAI 兼容端点（与 application.yml 保持一致）
       list:
         "[glm-5.3]":
@@ -83,6 +84,7 @@ spring:
       model: embedding-3
       # token 速率上限（/秒）：2026-10-14 实测 GLM embedding-3（本账户）10k+ tok/s 无 429，取 8000 留余量
       tokens-per-second: ${EMBEDDING_TPS:8000}
+      timeout-ms: 10000
     dashscope:
       api-key: ${DASHSCOPE_API_KEY}
       rerank:

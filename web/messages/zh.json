@@ -1,19 +1,8 @@
 {
   "common": {
     "loading": "加载中...",
-    "submit": "提交",
     "close": "关闭",
     "save": "保存",
-    "query": "查询",
-    "reset": "重置",
-    "prevPage": "上一页",
-    "nextPage": "下一页",
-    "totalPage": "共 {total} 条 · 第 {page} 页",
-    "noData": "暂无数据",
-    "loadFailed": "加载失败",
-    "addFailed": "新增失败",
-    "detail": "详情",
-    "backToList": "返回列表",
     "redirecting": "正在跳转..."
   },
   "nav": {
@@ -25,14 +14,6 @@
     "settingsButton": "页面设置",
     "currentUser": "当前用户",
     "logout": "退出登录"
-  },
-  "dashboard": {
-    "title": "仪表盘",
-    "subtitle": "系统概览与核心统计",
-    "userCount": "用户数量",
-    "departmentCount": "部门数量",
-    "policyCount": "制度数量",
-    "activePolicyCount": "生效制度"
   },
   "auth": {
     "login": "登录",
@@ -69,54 +50,8 @@
     "backToLogin": "返回登录"
   },
   "users": {
-    "title": "用户管理",
-    "subtitle": "维护现有用户数据",
-    "addUser": "新增用户",
     "name": "姓名",
-    "namePlaceholder": "姓名",
-    "phone": "手机号",
-    "phonePlaceholder": "手机号",
-    "email": "邮箱",
-    "emailPlaceholder": "邮箱",
-    "selectDept": "选择部门",
-    "status": "状态",
-    "enabled": "启用",
-    "disabled": "停用"
-  },
-  "departments": {
-    "title": "部门管理",
-    "subtitle": "维护组织结构",
-    "addDept": "新增部门",
-    "deptName": "部门名称",
-    "deptNamePlaceholder": "部门名称",
-    "parentId": "父部门ID",
-    "parentIdPlaceholder": "父部门ID（可选）"
-  },
-  "policy": {
-    "title": "制度管理",
-    "subtitle": "查看后端已有的制度数据",
-    "namePlaceholder": "制度名称",
-    "typePlaceholder": "类型 (数字)",
-    "statusPlaceholder": "状态 (数字)",
-    "name": "名称",
-    "code": "编码",
-    "type": "类型",
-    "status": "状态",
-    "ownerDept": "所属部门",
-    "action": "操作",
-    "policyCode": "制度编号：",
-    "basicInfo": "基本信息",
-    "timeInfo": "时间信息",
-    "effectiveDate": "生效日期",
-    "expiryDate": "失效日期",
-    "creator": "创建人",
-    "updatedAt": "更新时间",
-    "currentVersion": "当前版本",
-    "versionHistory": "版本历史",
-    "version": "版本",
-    "createdAt": "创建时间",
-    "noVersionRecord": "暂无版本记录",
-    "notFound": "未找到制度信息"
+    "email": "邮箱"
   },
   "userCenter": {
     "title": "个人中心",

@@ -1,19 +1,8 @@
 {
   "common": {
     "loading": "Loading...",
-    "submit": "Submit",
     "close": "Close",
     "save": "Save",
-    "query": "Query",
-    "reset": "Reset",
-    "prevPage": "Previous",
-    "nextPage": "Next",
-    "totalPage": "{total} items · Page {page}",
-    "noData": "No data",
-    "loadFailed": "Load failed",
-    "addFailed": "Add failed",
-    "detail": "Detail",
-    "backToList": "Back to list",
     "redirecting": "Redirecting..."
   },
   "nav": {
@@ -25,14 +14,6 @@
     "settingsButton": "Settings",
     "currentUser": "Current user",
     "logout": "Log out"
-  },
-  "dashboard": {
-    "title": "Dashboard",
-    "subtitle": "Overview and key stats",
-    "userCount": "Users",
-    "departmentCount": "Departments",
-    "policyCount": "Policies",
-    "activePolicyCount": "Active policies"
   },
   "auth": {
     "login": "Log in",
@@ -69,54 +50,8 @@
     "backToLogin": "Back to login"
   },
   "users": {
-    "title": "Users",
-    "subtitle": "Manage user data",
-    "addUser": "Add user",
     "name": "Name",
-    "namePlaceholder": "Name",
-    "phone": "Phone",
-    "phonePlaceholder": "Phone",
-    "email": "Email",
-    "emailPlaceholder": "Email",
-    "selectDept": "Select department",
-    "status": "Status",
-    "enabled": "Active",
-    "disabled": "Inactive"
-  },
-  "departments": {
-    "title": "Departments",
-    "subtitle": "Manage structure",
-    "addDept": "Add department",
-    "deptName": "Department name",
-    "deptNamePlaceholder": "Department name",
-    "parentId": "Parent ID",
-    "parentIdPlaceholder": "Parent ID (optional)"
-  },
-  "policy": {
-    "title": "Policies",
-    "subtitle": "View policy data",
-    "namePlaceholder": "Policy name",
-    "typePlaceholder": "Type (number)",
-    "statusPlaceholder": "Status (number)",
-    "name": "Name",
-    "code": "Code",
-    "type": "Type",
-    "status": "Status",
-    "ownerDept": "Department",
-    "action": "Action",
-    "policyCode": "Code: ",
-    "basicInfo": "Basic info",
-    "timeInfo": "Time info",
-    "effectiveDate": "Effective",
-    "expiryDate": "Expiry",
-    "creator": "Creator",
-    "updatedAt": "Updated",
-    "currentVersion": "Current version",
-    "versionHistory": "Version history",
-    "version": "Version",
-    "createdAt": "Created",
-    "noVersionRecord": "No versions",
-    "notFound": "Policy not found"
+    "email": "Email"
   },
   "userCenter": {
     "title": "Profile",

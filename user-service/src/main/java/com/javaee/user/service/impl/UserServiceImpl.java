@@ -5,6 +5,7 @@ import com.javaee.common.constant.ErrorCodeEnum;
 import com.javaee.common.exception.BusinessException;
 import com.javaee.common.utils.JwtUtils;
 import com.javaee.common.utils.ValidateUtils;
+import com.javaee.user.config.AdminAccountInitializer;
 import com.javaee.user.dto.LoginDTO;
 import com.javaee.user.dto.RegisterDTO;
 import com.javaee.user.entity.User;
@@ -86,8 +87,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         ValidateUtils.email(registerDTO.getEmail(), "邮箱格式不正确");
         ValidateUtils.phone(registerDTO.getPhone(), "手机号格式不正确");
 
-        // 校验用户是否已存在
-        if (userMapper.selectByUsername(registerDTO.getUsername()) != null) {
+        // 校验用户是否已存在；管理员的用户名始终保留，没创建管理员时也不能被注册走
+        if (AdminAccountInitializer.USERNAME.equalsIgnoreCase(registerDTO.getUsername().trim())
+                || userMapper.selectByUsername(registerDTO.getUsername()) != null) {
             throw new BusinessException(ErrorCodeEnum.USER_EXISTED);
         }
         if (userMapper.selectByEmail(registerDTO.getEmail()) != null) {

@@ -55,7 +55,7 @@
 
 ## 数据库说明
 
-- `dockit` 库：核心 3 表 `user` / `document` / `file_metadata` 由 `mysql-schema.sql` 初始化；`document_version`、`document_access`、`document_annotation`、`document_comment` 等由 document-service 启动时经 `DocumentSchemaInitializer` 自动创建。
+- `dockit` 库：核心 3 表 `user` / `document` / `file_metadata` 由 `mysql-schema.sql` 初始化，管理员账号由 user-service 启动时按 `ADMIN_PASSWORD` 创建或更新（`AdminAccountInitializer`）；`document_version`、`document_access`、`document_annotation`、`document_comment` 等由 document-service 启动时经 `DocumentSchemaInitializer` 自动创建。
 - `nacos_config` 库：Nacos 配置存储（schema 文件内建表）。
 
 ## 部署

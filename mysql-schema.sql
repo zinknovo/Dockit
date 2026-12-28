@@ -258,9 +258,7 @@ CREATE TABLE IF NOT EXISTS `user` (
   INDEX `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
 
--- 初始化 admin 用户（密码 admin123）
-INSERT INTO `user` (`username`, `password`, `email`, `phone`, `role`, `status`)
-VALUES ('admin', '$2a$10$OkfEYqgkDw6/z.mcSsW9JuQRgQKBZnCAPuHqyhjtFYQOUZ1Nrl13u', 'admin@dockit.local', NULL, 'admin', 1);
+-- 管理员账号不在这里创建：user-service 启动时按环境变量 ADMIN_PASSWORD 创建
 
 -- 文件元数据表（对应 com.javaee.fileservice.entity.FileMetadata）
 CREATE TABLE IF NOT EXISTS `file_metadata` (
